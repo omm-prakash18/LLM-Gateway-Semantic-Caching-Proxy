@@ -1,0 +1,51 @@
+# High-Throughput LLM Gateway & Semantic Caching Proxy
+
+An enterprise gateway that sits between application microservices and LLM providers
+(OpenAI, Anthropic, self-hosted vLLM). It reduces redundant LLM spend, hides provider rate limits and
+outages, and routes each query to the cheapest model that can answer it well.
+
+**Read the full design:** [ARCHITECTURE.md](ARCHITECTURE.md)
+
+## Highlights
+
+- **Per-tenant token-bucket rate limiting** (requests/min and tokens/min) enforced atomically in Redis Lua.
+- **Circuit breaking** per provider/model with exponential backoff, jitter, and automatic fallback to secondary providers.
+- **Unified SSE streaming:** OpenAI, Anthropic, and vLLM streams normalized to one OpenAI-compatible format.
+- **Semantic cache** on Redis Vector Search (HNSW): queries with cosine similarity ≥ 0.94 are served from cache in ≤ 10 ms.
+- **Semantic router:** a lightweight classifier on the cache embedding sends simple queries to an 8B model and complex reasoning to frontier models.
+- **Built for compute-heavy scale:** separate I/O, AI-compute, and generation planes; GPU dynamic batching; vLLM continuous batching with prefix-aware load balancing; KEDA autoscaling on queue depth; adaptive admission control and load shedding.
+
+## Targets
+
+| Metric | Target |
+|---|---|
+| Throughput | ≥ 2,500 RPS per region |
+| Gateway overhead | p99 < 15 ms |
+| Semantic cache hit latency | ≤ 10 ms p95 |
+| Token cost reduction | ≥ 40% vs. all-frontier baseline |
+
+## Tech stack
+
+| Layer | Technologies |
+|---|---|
+| Backend | FastAPI (uvloop), Go (optional data-plane), Redis Stack, PostgreSQL, PgBouncer |
+| AI | vLLM, bge-small / e5-small embeddings (Triton / TEI), Redis Vector Search, classifier head |
+| Infra | Kubernetes, Envoy, KEDA, Karpenter / Cluster Autoscaler, Helm, Argo CD |
+| Observability | Prometheus, Grafana, OpenTelemetry |
+
+## Architecture at a glance
+
+```mermaid
+flowchart LR
+    Apps[Client services] --> LB[Envoy] --> GW[Gateway pods<br/>auth · rate limit · cache · route]
+    GW <--> Redis[(Redis<br/>limits · vector cache)]
+    GW <--> EMB[Embedding service<br/>GPU batching]
+    GW --> VLLM[vLLM 8B / 70B]
+    GW --> EXT[OpenAI / Anthropic]
+    GW -. usage stream .-> PG[(PostgreSQL)]
+    GW -. metrics .-> PROM[Prometheus / Grafana]
+```
+
+## Status
+
+Design phase. See the [roadmap](ARCHITECTURE.md#16-roadmap) for the implementation plan.
