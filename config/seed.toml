@@ -20,8 +20,25 @@ rpm = 120
 tpm = 2_000_000
 api_keys = ["sk-gw-dev-batch"]
 
-# Fallback chains: when the requested model's provider is failing (open circuit, 429, 5xx),
-# the gateway tries these targets in order. Part 4 adds tier-based chains for model="auto".
+# Fallback chains for explicitly requested models: when the requested model's provider is failing
+# (open circuit, 429, 5xx), the gateway tries these targets in order.
 [fallbacks]
 "anthropic/claude-sonnet-5-5" = ["anthropic/claude-haiku-5-5", "mock/echo"]
 "anthropic/claude-opus-5-5" = ["anthropic/claude-sonnet-5-5"]
+
+# Semantic routing for model="auto". The complexity score (0..1) picks a tier; each tier lists
+# targets in preference order. Targets whose provider isn't configured are skipped, so the same
+# file works in dev (mock only) and prod. Failures fall back UP the tiers, never down.
+[routing]
+small_threshold = 0.35
+frontier_threshold = 0.70
+
+[routing.tiers]
+small = ["vllm/meta-llama/Llama-3.1-8B-Instruct", "anthropic/claude-haiku-5-5", "mock/small-8b"]
+medium = ["anthropic/claude-sonnet-5-5", "mock/medium"]
+frontier = ["anthropic/claude-opus-5-5", "mock/frontier"]
+
+# Max prompt tokens per tier (context-length guard): longer prompts move up a tier.
+[routing.max_context]
+small = 32000
+medium = 200000

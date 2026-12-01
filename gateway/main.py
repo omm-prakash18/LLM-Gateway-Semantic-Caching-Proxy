@@ -32,6 +32,7 @@ from gateway.resilience.circuit_breaker import BreakerConfig, BreakerRegistry
 from gateway.resilience.fallback import ResilienceConfig, ResilientCaller
 from gateway.resilience.retry import RetryBudget
 from gateway.resilience.sync import BreakerSync
+from gateway.router.router import RoutingConfig, SemanticRouter, load_models
 from gateway.service import ChatService
 
 log = logging.getLogger(__name__)
@@ -49,6 +50,7 @@ class GatewayState:
     redis: Redis | None = None
     breaker_sync: BreakerSync | None = None
     cache: SemanticCache | None = None
+    router: SemanticRouter | None = None
 
 
 def build_embedder(settings: Settings) -> Embedder:
@@ -110,6 +112,33 @@ async def init_cache(cache: SemanticCache | None) -> None:
         cache.vectors = InMemoryVectorStore()
 
 
+def build_router(
+    settings: Settings,
+    registry: ProviderRegistry,
+    config_store: ConfigStore,
+    cache: SemanticCache | None,
+) -> SemanticRouter | None:
+    if not settings.router_enabled:
+        return None
+    raw = config_store.routing()
+    config = RoutingConfig(
+        small_threshold=raw.get("small_threshold", 0.35),
+        frontier_threshold=raw.get("frontier_threshold", 0.70),
+        tiers={k: list(v) for k, v in raw.get("tiers", {}).items()},
+        max_context={k: int(v) for k, v in raw.get("max_context", {}).items()},
+    )
+    full, features = load_models(settings.router_model_dir)
+    return SemanticRouter(
+        registry,
+        config,
+        model=full,
+        features_model=features,
+        embedder=cache.embedder if cache is not None else None,
+        embedder_id=settings.embedder_id,
+        embed_timeout_s=settings.cache_embed_timeout_ms / 1000,
+    )
+
+
 def build_state(
     settings: Settings,
     *,
@@ -156,7 +185,8 @@ def build_state(
         timeout_s=settings.upstream_timeout_s,
     )
     cache = build_cache(settings, redis)
-    service = ChatService(settings, registry, config_store, limiter, caller, cache)
+    router = build_router(settings, registry, config_store, cache)
+    service = ChatService(settings, registry, config_store, limiter, caller, cache, router)
     return GatewayState(
         settings=settings,
         registry=registry,
@@ -168,6 +198,7 @@ def build_state(
         redis=redis,
         breaker_sync=BreakerSync(redis, breakers) if redis is not None else None,
         cache=cache,
+        router=router,
     )
 
 
@@ -196,7 +227,7 @@ def create_app(
         if state.redis is not None:
             await state.redis.aclose()
 
-    app = FastAPI(title="LLM Gateway", version="0.3.0", lifespan=lifespan)
+    app = FastAPI(title="LLM Gateway", version="0.4.0", lifespan=lifespan)
     # State is built eagerly (not in lifespan) so tests and embedded use work without a server.
     app.state.gateway = state
 

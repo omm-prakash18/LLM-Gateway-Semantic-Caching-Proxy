@@ -95,6 +95,19 @@ uv run pytest
 
 Send `Cache-Control: no-store` (or `x-gateway-cache: off`) to skip the cache for one request.
 
+### Semantic routing
+
+Use `"model": "auto"` and the gateway picks a tier from a complexity score: `small` (8B-class),
+`medium`, or `frontier`, configured in [config/seed.toml](config/seed.toml). Force a tier with
+`auto:small|medium|frontier`; `x-gateway-route` shows the decision. If a tier is down, requests move
+*up* to stronger tiers, never down.
+
+The classifier is a logistic regression over the query embedding plus prompt features, trained by
+`uv run python -m workers.router_training.train`. **The bundled model is trained on a synthetic seed
+set** (see [metrics.json](gateway/router/models/metrics.json)), which is far easier than real traffic.
+Retrain with labeled production prompts (`--data labels.jsonl`) before relying on it, and with
+`--embedding-url` when the gateway uses a real embedding model (models are tied to their embedder).
+
 ## Status
 
 | Part | Status |
@@ -102,5 +115,5 @@ Send `Cache-Control: no-store` (or `x-gateway-cache: off`) to skip the cache for
 | 1 — Core Gateway & Providers | ✅ Done |
 | 2 — Traffic Control & Resilience | ✅ Done |
 | 3 — Semantic Cache | ✅ Done |
-| 4 — Semantic Router | ⏳ Next |
-| 5 — Control Plane, Metering & Observability | — |
+| 4 — Semantic Router | ✅ Done |
+| 5 — Control Plane, Metering & Observability | ⏳ Next |

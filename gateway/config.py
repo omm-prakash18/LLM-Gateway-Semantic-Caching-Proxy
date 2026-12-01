@@ -92,6 +92,17 @@ class Settings(BaseSettings):
     embedding_batch_size: int = 64
     embedding_batch_wait_ms: float = 0.0  # 0 = adaptive "batch while busy"
 
+    # --- semantic router -------------------------------------------------------------------
+    router_enabled: bool = True
+    router_model_dir: str = "gateway/router/models"
+
+    @property
+    def embedder_id(self) -> str:
+        """Identifies the embedding space; router models record which one they were trained on."""
+        if self.embedding_backend == "openai":
+            return f"openai:{self.embedding_model}:{self.embedding_dim}"
+        return f"hashing:{self.embedding_dim}"
+
 
 @lru_cache
 def get_settings() -> Settings:

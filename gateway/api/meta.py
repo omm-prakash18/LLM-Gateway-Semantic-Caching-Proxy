@@ -25,11 +25,14 @@ async def readyz(request: Request) -> JSONResponse:
 
 @router.get("/v1/models")
 async def list_models(request: Request) -> dict:
-    registry = request.app.state.gateway.registry
-    return {
-        "object": "list",
-        "data": [
-            {"id": str(t), "object": "model", "created": 0, "owned_by": t.provider}
-            for t in registry.list_models()
-        ],
-    }
+    state = request.app.state.gateway
+    models = [
+        {"id": str(t), "object": "model", "created": 0, "owned_by": t.provider}
+        for t in state.registry.list_models()
+    ]
+    if state.router is not None:  # routed pseudo-models
+        models += [
+            {"id": m, "object": "model", "created": 0, "owned_by": "gateway-router"}
+            for m in ("auto", "auto:small", "auto:medium", "auto:frontier")
+        ]
+    return {"object": "list", "data": models}

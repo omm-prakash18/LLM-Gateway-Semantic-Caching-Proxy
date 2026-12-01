@@ -42,7 +42,20 @@ def settings() -> Settings:
 
 @pytest.fixture
 def config_store() -> StaticConfigStore:
-    store = StaticConfigStore(fallbacks={"mock/primary": ["mockb/backup"]})
+    store = StaticConfigStore(
+        fallbacks={"mock/primary": ["mockb/backup"]},
+        routing={
+            "small_threshold": 0.35,
+            "frontier_threshold": 0.70,
+            # small tier on one provider, larger tiers on another, so tier outages can be simulated
+            "tiers": {
+                "small": ["vllm/not-configured-here", "mock/small-8b"],
+                "medium": ["mockb/medium"],
+                "frontier": ["mockb/frontier"],
+            },
+            "max_context": {"small": 2000, "medium": 100000},
+        },
+    )
     store.add_tenant(Tenant("t_test", limits=RateLimitPolicy(rpm=100_000, tpm=100_000_000)), TEST_KEY)
     store.add_tenant(Tenant("t_small", limits=RateLimitPolicy(rpm=2, tpm=100_000)), SMALL_KEY)
     store.add_tenant(Tenant("t_off", enabled=False), DISABLED_KEY)

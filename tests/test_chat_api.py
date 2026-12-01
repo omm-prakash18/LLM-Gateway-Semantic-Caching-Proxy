@@ -71,7 +71,7 @@ async def test_models_and_health(client):
     assert (await client.get("/healthz")).json() == {"status": "ok"}
     assert (await client.get("/readyz")).status_code == 200
     ids = sorted(m["id"] for m in (await client.get("/v1/models")).json()["data"])
-    assert ids == ["mock/echo", "mockb/backup"]
+    assert ids == ["auto", "auto:frontier", "auto:medium", "auto:small", "mock/echo", "mockb/backup"]
 
 
 async def test_official_openai_sdk_works_against_gateway(app):

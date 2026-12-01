@@ -3,8 +3,8 @@
 Stages, in order:
   1. rate limit       (Part 2)  token buckets per tenant; reject early with 429
   2. cache lookup     (Part 3)  exact, then semantic; a hit is replayed and costs no tokens
-     [routing         (Part 4)]
-  3. build chain      (Part 2)  requested target + configured fallbacks
+  3. route / chain    (Part 4)  model="auto": complexity score -> tier -> chain (reuses the cache
+                                embedding); explicit model: requested target + fallbacks (Part 2)
   4. resilient call   (Part 2)  breakers, retries, AIMD admission, fallback
   5. settle           (Part 2/3) correct the token estimate with real usage; store in cache
      [metering        (Part 5)]
@@ -22,11 +22,12 @@ from gateway.auth.tenants import ConfigStore, Tenant
 from gateway.cache.replay import aiter_chunks, response_to_chunks
 from gateway.cache.semantic_cache import CacheLookup, SemanticCache
 from gateway.config import Settings
-from gateway.errors import ModelNotFoundError
+from gateway.errors import InvalidRequestError, ModelNotFoundError
 from gateway.providers.base import Target
 from gateway.providers.registry import ProviderRegistry
 from gateway.ratelimit.limiter import Decision, RateLimiter, RateLimitExceeded
 from gateway.resilience.fallback import Attempt, ResilientCaller
+from gateway.router.router import RouteDecision, SemanticRouter, is_routed
 from gateway.schemas import ChatCompletionChunk, ChatCompletionRequest, ChatCompletionResponse
 from gateway.streaming.sse import StreamCollector
 from gateway.tokens import estimate_prompt_tokens
@@ -45,11 +46,14 @@ class StreamResult:
     rate_limit: Decision | None = None
     attempts: list[Attempt] = field(default_factory=list)
     cache: CacheLookup | None = None
+    route: RouteDecision | None = None
 
     def headers(self, tenant: Tenant) -> dict[str, str]:
         h = self.rate_limit.headers(tenant) if self.rate_limit else {}
         if self.target:
             h["x-gateway-target"] = str(self.target)
+        if self.route is not None:
+            h["x-gateway-route"] = self.route.header()
         if len(self.attempts) > 1:
             h["x-gateway-attempts"] = ",".join(f"{a.target}:{a.outcome}" for a in self.attempts)
         if self.cache is not None:
@@ -69,6 +73,7 @@ class ChatService:
         limiter: RateLimiter,
         caller: ResilientCaller,
         cache: SemanticCache | None = None,
+        router: SemanticRouter | None = None,
     ) -> None:
         self.settings = settings
         self.registry = registry
@@ -76,6 +81,7 @@ class ChatService:
         self.limiter = limiter
         self.caller = caller
         self.cache = cache
+        self.router = router
         self._background: set[asyncio.Task[Any]] = set()
 
     # -- public API -----------------------------------------------------------------------------
@@ -93,15 +99,22 @@ class ChatService:
                 chunks = response_to_chunks(lookup.response)
                 return StreamResult(chunks[0], aiter_chunks(chunks[1:]), None, decision, [], lookup)
 
-        chain = self.chain_for(req)
+        route = None
         try:
+            if is_routed(req.model):
+                if self.router is None:
+                    raise InvalidRequestError("model routing ('auto') is disabled on this gateway")
+                route = await self.router.route(tenant, req, lookup.embedding if lookup else None)
+                chain = route.chain
+            else:
+                chain = self.chain_for(req)
             call = await self.caller.stream(chain, req, priority=tenant.priority)
         except BaseException:
             # Nothing was generated: give the reserved tokens back (the request slot stays used).
             self._spawn(self.limiter.reconcile(tenant, est_tokens, 0))
             raise
         rest = self._settle(call.first, call.rest, tenant, est_tokens, lookup)
-        return StreamResult(call.first, rest, call.target, decision, call.attempts, lookup)
+        return StreamResult(call.first, rest, call.target, decision, call.attempts, lookup, route)
 
     async def complete(
         self, req: ChatCompletionRequest, tenant: Tenant, *, bypass_cache: bool = False

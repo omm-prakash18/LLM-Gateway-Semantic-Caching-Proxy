@@ -11,7 +11,7 @@ import hashlib
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import Any, Literal, Protocol
 
 Priority = Literal["interactive", "batch"]
 
@@ -46,6 +46,7 @@ class Tenant:
     enabled: bool = True
     cache_enabled: bool = True
     cache_threshold: float | None = None  # per-tenant override of the similarity threshold
+    min_tier: Literal["small", "medium", "frontier"] | None = None  # router never goes below this
 
 
 ANONYMOUS = Tenant(
@@ -58,6 +59,7 @@ ANONYMOUS = Tenant(
 class ConfigStore(Protocol):
     def tenant_by_key_hash(self, key_hash: str) -> Tenant | None: ...
     def fallbacks(self, model: str) -> list[str]: ...
+    def routing(self) -> dict[str, Any]: ...
 
 
 class StaticConfigStore:
@@ -66,10 +68,15 @@ class StaticConfigStore:
         tenants: dict[str, Tenant] | None = None,
         key_hashes: dict[str, str] | None = None,
         fallbacks: dict[str, list[str]] | None = None,
+        routing: dict[str, Any] | None = None,
     ) -> None:
         self.tenants = tenants or {}
         self.key_hashes = key_hashes or {}  # key hash -> tenant id
         self._fallbacks = fallbacks or {}
+        self._routing = routing or {}
+
+    def routing(self) -> dict[str, Any]:
+        return dict(self._routing)
 
     def tenant_by_key_hash(self, key_hash: str) -> Tenant | None:
         tenant_id = self.key_hashes.get(key_hash)
@@ -86,7 +93,10 @@ class StaticConfigStore:
     @classmethod
     def from_toml(cls, path: str | Path) -> StaticConfigStore:
         data = tomllib.loads(Path(path).read_text(encoding="utf-8"))
-        store = cls(fallbacks={k: list(v) for k, v in data.get("fallbacks", {}).items()})
+        store = cls(
+            fallbacks={k: list(v) for k, v in data.get("fallbacks", {}).items()},
+            routing=data.get("routing", {}),
+        )
         for t in data.get("tenants", []):
             tenant = Tenant(
                 id=t["id"],
@@ -95,6 +105,7 @@ class StaticConfigStore:
                 enabled=t.get("enabled", True),
                 cache_enabled=t.get("cache_enabled", True),
                 cache_threshold=t.get("cache_threshold"),
+                min_tier=t.get("min_tier"),
                 limits=RateLimitPolicy(
                     rpm=t.get("rpm", 600),
                     tpm=t.get("tpm", 1_000_000),
