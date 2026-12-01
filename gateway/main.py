@@ -18,6 +18,7 @@ from redis.asyncio import Redis
 
 from gateway.api import chat, meta
 from gateway.auth.keys import Authenticator
+from gateway.auth.pg_store import PostgresConfigStore
 from gateway.auth.tenants import ConfigStore, StaticConfigStore
 from gateway.cache.embeddings import BatchingEmbedder, Embedder, HashingEmbedder, OpenAICompatibleEmbedder
 from gateway.cache.exact import ExactCache
@@ -125,13 +126,7 @@ def build_router(
 ) -> SemanticRouter | None:
     if not settings.router_enabled:
         return None
-    raw = config_store.routing()
-    config = RoutingConfig(
-        small_threshold=raw.get("small_threshold", 0.35),
-        frontier_threshold=raw.get("frontier_threshold", 0.70),
-        tiers={k: list(v) for k, v in raw.get("tiers", {}).items()},
-        max_context={k: int(v) for k, v in raw.get("max_context", {}).items()},
-    )
+    config = RoutingConfig.from_dict(config_store.routing())
     full, features = load_models(settings.router_model_dir)
     return SemanticRouter(
         registry,
@@ -153,16 +148,23 @@ def build_state(
 ) -> GatewayState:
     registry = registry or ProviderRegistry.from_settings(settings)
 
-    if config_store is None:
-        seed = Path(settings.seed_config_path)
-        config_store = StaticConfigStore.from_toml(seed) if seed.exists() else StaticConfigStore()
-
     if redis is None and settings.redis_url:
         redis = Redis.from_url(
             settings.redis_url,
             socket_timeout=settings.redis_socket_timeout_s,
             socket_connect_timeout=settings.redis_connect_timeout_s,
         )
+
+    if config_store is None:
+        if settings.database_url:
+            # Pub/sub needs a connection without the short hot-path socket timeout.
+            sub = Redis.from_url(settings.redis_url) if settings.redis_url else None
+            config_store = PostgresConfigStore(
+                settings.database_url, sub, reload_interval_s=settings.config_reload_interval_s
+            )
+        else:
+            seed = Path(settings.seed_config_path)
+            config_store = StaticConfigStore.from_toml(seed) if seed.exists() else StaticConfigStore()
 
     local = LocalRateLimiter(divisor=settings.gateway_pods)
     limiter: RateLimiter = (
@@ -200,11 +202,25 @@ def build_state(
     )
     metrics.usage_dropped.set_function(lambda: float(getattr(telemetry.sink, "dropped", 0)))
     service = ChatService(settings, registry, config_store, limiter, caller, cache, router, telemetry)
+    authenticator = Authenticator(config_store, ttl_s=settings.auth_cache_ttl_s)
+
+    if isinstance(config_store, PostgresConfigStore):
+        store = config_store
+
+        def on_reload() -> None:
+            authenticator.invalidate()  # revoked keys / disabled tenants take effect now
+            if router is not None:
+                router.update_config(store.routing())
+
+        store.on_reload.append(on_reload)
+        if cache is not None:
+            store.on_purge.append(cache.purge_local)
+
     return GatewayState(
         settings=settings,
         registry=registry,
         config_store=config_store,
-        authenticator=Authenticator(config_store, ttl_s=settings.auth_cache_ttl_s),
+        authenticator=authenticator,
         limiter=limiter,
         breakers=breakers,
         service=service,
@@ -228,6 +244,8 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        if isinstance(state.config_store, PostgresConfigStore):
+            await state.config_store.start()
         await init_cache(state.cache)
         if state.breaker_sync:
             state.breaker_sync.start()
@@ -240,6 +258,10 @@ def create_app(
         await state.registry.aclose()
         if state.cache is not None and state.cache.embedder is not None:
             await state.cache.embedder.aclose()
+        if isinstance(state.config_store, PostgresConfigStore):
+            await state.config_store.stop()
+            if state.config_store.redis is not None:
+                await state.config_store.redis.aclose()
         if state.redis is not None:
             await state.redis.aclose()
 

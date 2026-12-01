@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import uuid
 from collections import deque
 from dataclasses import asdict, dataclass, field
 from typing import Any, Protocol
@@ -42,6 +43,9 @@ class UsageEvent:
     overhead_ms: float = 0.0
     total_ms: float = 0.0
     attempts: int = 0
+    # Idempotency key for the metering pipeline. request_id can't be used: clients may reuse
+    # their own trace IDs, which would silently drop events.
+    event_id: str = field(default_factory=lambda: uuid.uuid4().hex)
     extra: dict[str, Any] = field(default_factory=dict)
 
     def to_json(self) -> bytes:

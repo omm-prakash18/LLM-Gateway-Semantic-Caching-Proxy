@@ -172,11 +172,21 @@ class ChatService:
 
     async def drain(self) -> None:
         """Wait for background work (token reconciliation, cache writes) to finish."""
-        while self._background:
-            await asyncio.gather(*list(self._background), return_exceptions=True)
+        # Only wait on tasks still running. Finished tasks can linger in the set until their
+        # done-callback runs, and gather() over already-finished tasks never yields to the event
+        # loop, so `while self._background: await gather(...)` would spin forever and freeze it.
+        while pending := [t for t in self._background if not t.done()]:
+            await asyncio.gather(*pending, return_exceptions=True)
 
-    async def aclose(self) -> None:
-        await self.drain()
+    async def aclose(self, timeout_s: float = 10.0) -> None:
+        """Shutdown: give background work a bounded time to finish, never hang."""
+        try:
+            await asyncio.wait_for(self.drain(), timeout_s)
+        except TimeoutError:
+            log.warning("shutdown: abandoning %d background tasks: %s", len(self._background),
+                        [t.get_coro().__qualname__ for t in self._background])  # type: ignore[union-attr]
+            for task in self._background:
+                task.cancel()
 
     # -- stages ---------------------------------------------------------------------------------
     async def _admit(self, req: ChatCompletionRequest, tenant: Tenant) -> tuple[Decision, int]:

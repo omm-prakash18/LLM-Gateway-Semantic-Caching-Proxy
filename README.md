@@ -95,6 +95,21 @@ uv run pytest
 
 Send `Cache-Control: no-store` (or `x-gateway-cache: off`) to skip the cache for one request.
 
+### Control plane (admin API)
+
+With `GW_DATABASE_URL` set, tenants, API keys and routing come from Postgres and are managed through
+the admin API (`uv run uvicorn control_plane.app:create_admin_app --factory --port 8090`, bearer
+`CP_ADMIN_TOKEN`). Changes reach every gateway pod in well under a second via Redis pub/sub.
+
+```bash
+curl -X POST localhost:8090/admin/tenants -H "authorization: Bearer $CP_ADMIN_TOKEN"      -H "content-type: application/json" -d '{"id": "acme", "rpm": 600, "tpm": 1000000}'
+curl -X POST localhost:8090/admin/tenants/acme/keys -H "authorization: Bearer $CP_ADMIN_TOKEN"   # key shown once
+curl "localhost:8090/admin/usage?tenant_id=acme&hours=24" -H "authorization: Bearer $CP_ADMIN_TOKEN"
+```
+
+The metering worker (`uv run python -m workers.metering`) moves usage events from the Redis Stream
+into Postgres; `/admin/usage` reports spend, counterfactual spend and the savings percentage.
+
 ### Semantic routing
 
 Use `"model": "auto"` and the gateway picks a tier from a complexity score: `small` (8B-class),

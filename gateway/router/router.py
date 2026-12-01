@@ -49,6 +49,15 @@ class RoutingConfig:
     tiers: dict[str, list[str]] = field(default_factory=dict)  # tier -> ["provider/model", ...]
     max_context: dict[str, int] = field(default_factory=dict)  # tier -> max prompt tokens
 
+    @classmethod
+    def from_dict(cls, raw: dict) -> RoutingConfig:
+        return cls(
+            small_threshold=float(raw.get("small_threshold", 0.35)),
+            frontier_threshold=float(raw.get("frontier_threshold", 0.70)),
+            tiers={k: list(v) for k, v in raw.get("tiers", {}).items()},
+            max_context={k: int(v) for k, v in raw.get("max_context", {}).items()},
+        )
+
 
 @dataclass
 class RouteDecision:
@@ -111,6 +120,10 @@ class SemanticRouter:
         if self.features_model is not None:
             return self.features_model.score(feats), "features_model"
         return heuristic_score(feats), "heuristic"
+
+    def update_config(self, raw: dict) -> None:
+        """Hot-swap tiers/thresholds after a control-plane change (no restart)."""
+        self.cfg = RoutingConfig.from_dict(raw)
 
     def tier_for(self, score: float) -> str:
         if score < self.cfg.small_threshold:

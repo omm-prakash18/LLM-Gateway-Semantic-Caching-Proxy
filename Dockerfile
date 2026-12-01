@@ -15,6 +15,8 @@ RUN uv sync --frozen --no-dev --no-install-project
 
 COPY gateway ./gateway
 COPY inference ./inference
+COPY control_plane ./control_plane
+COPY workers ./workers
 COPY config ./config
 RUN uv sync --frozen --no-dev
 

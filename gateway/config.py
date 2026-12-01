@@ -92,6 +92,11 @@ class Settings(BaseSettings):
     embedding_batch_size: int = 64
     embedding_batch_wait_ms: float = 0.0  # 0 = adaptive "batch while busy"
 
+    # --- control plane ---------------------------------------------------------------------
+    # When set, tenants/keys/routing come from Postgres (admin API) instead of seed_config_path.
+    database_url: str | None = None
+    config_reload_interval_s: float = 60.0
+
     # --- telemetry -------------------------------------------------------------------------
     pricing_path: str = "config/pricing.toml"
     usage_stream: str = "usage-events"

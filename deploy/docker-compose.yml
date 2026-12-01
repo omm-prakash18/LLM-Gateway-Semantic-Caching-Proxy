@@ -9,6 +9,19 @@ services:
       interval: 5s
       retries: 10
 
+  postgres:
+    # Control plane (tenants, keys, policies) and usage accounting. Never on the request path.
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: gateway
+      POSTGRES_PASSWORD: gateway  # local development only
+      POSTGRES_DB: gateway
+    ports: ["5432:5432"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U gateway"]
+      interval: 5s
+      retries: 10
+
   embeddings:
     # The AI compute plane: a separate service so model inference never runs on the gateway's
     # event loop. Default backend is the dependency-free "hashing" embedder; for real semantic
@@ -37,8 +50,44 @@ services:
       GW_EMBEDDING_BACKEND: openai
       GW_EMBEDDING_BASE_URL: http://embeddings:8081/v1
       GW_CACHE_EMBED_TIMEOUT_MS: "25"
+      GW_DATABASE_URL: postgresql://gateway:gateway@postgres:5432/gateway
     depends_on:
       redis:
         condition: service_healthy
       embeddings:
         condition: service_started
+      admin:
+        condition: service_healthy  # admin runs the DB migrations first
+
+  admin:
+    # Control plane API. Change CP_ADMIN_TOKEN for anything beyond local development.
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    command: ["/app/.venv/bin/uvicorn", "control_plane.app:create_admin_app", "--factory",
+              "--host", "0.0.0.0", "--port", "8090"]
+    environment:
+      CP_DATABASE_URL: postgresql://gateway:gateway@postgres:5432/gateway
+      CP_REDIS_URL: redis://redis:6379/0
+      CP_ADMIN_TOKEN: dev-admin-token
+    ports: ["8090:8090"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8090/healthz')"]
+      interval: 3s
+      retries: 20
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  metering:
+    # Redis Stream -> Postgres. Scale replicas on consumer-group lag.
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    command: ["/app/.venv/bin/python", "-m", "workers.metering"]
+    environment:
+      GW_DATABASE_URL: postgresql://gateway:gateway@postgres:5432/gateway
+      GW_REDIS_URL: redis://redis:6379/0
+    depends_on:
+      admin:
+        condition: service_healthy

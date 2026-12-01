@@ -22,7 +22,7 @@ from gateway.auth.tenants import Tenant
 from gateway.cache.embeddings import BatchingEmbedder
 from gateway.cache.exact import ExactCache
 from gateway.cache.keys import CacheKey, CachePolicy, build_key, not_cacheable_reason
-from gateway.cache.vector_store import VectorStore
+from gateway.cache.vector_store import InMemoryVectorStore, VectorStore
 from gateway.schemas import ChatCompletionRequest, ChatCompletionResponse
 
 log = logging.getLogger(__name__)
@@ -154,6 +154,12 @@ class SemanticCache:
         if lookup.layer == "semantic" and lookup.key and lookup.response:
             payload = lookup.response.model_dump_json(exclude_none=True).encode()
             await self.exact.set(tenant.id, lookup.key.exact, payload, self.cfg.ttl_s)
+
+    async def purge_local(self, tenant_id: str) -> None:
+        """Called on every pod when the admin API purges a tenant (Redis is purged centrally)."""
+        self.exact.purge_local(tenant_id)
+        if isinstance(self.vectors, InMemoryVectorStore):
+            await self.vectors.purge(tenant_id)
 
     async def purge(self, tenant: Tenant) -> int:
         count = await self.exact.purge(tenant.id)

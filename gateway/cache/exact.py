@@ -97,6 +97,13 @@ class ExactCache:
                 self._degrade(exc)
         self._mem_l2[full] = (self.clock() + ttl_s, value)
 
+    def purge_local(self, tenant: str) -> None:
+        """Drop this pod's copies (L1 and in-memory L2) for a tenant."""
+        prefix = f"{self.prefix}{tenant}:"
+        for store in (self._l1, self._mem_l2):
+            for k in [k for k in store if k.startswith(prefix)]:
+                del store[k]
+
     async def purge(self, tenant: str) -> int:
         prefix = f"{self.prefix}{tenant}:"
         for k in [k for k in self._l1 if k.startswith(prefix)]:
