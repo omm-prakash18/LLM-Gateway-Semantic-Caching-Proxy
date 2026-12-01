@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse
+from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
 router = APIRouter()
 
@@ -21,6 +22,14 @@ async def readyz(request: Request) -> JSONResponse:
     if not registry.adapters:
         return JSONResponse({"status": "no providers configured"}, status_code=503)
     return JSONResponse({"status": "ready", "providers": sorted(registry.adapters)})
+
+
+@router.get("/metrics")
+async def metrics(request: Request) -> Response:
+    """Prometheus scrape endpoint."""
+    telemetry = request.app.state.gateway.telemetry
+    body = generate_latest(telemetry.metrics.registry) if telemetry else b""
+    return Response(body, media_type=CONTENT_TYPE_LATEST)
 
 
 @router.get("/v1/models")

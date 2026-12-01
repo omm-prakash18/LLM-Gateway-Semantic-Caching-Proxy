@@ -34,6 +34,10 @@ from gateway.resilience.retry import RetryBudget
 from gateway.resilience.sync import BreakerSync
 from gateway.router.router import RoutingConfig, SemanticRouter, load_models
 from gateway.service import ChatService
+from gateway.telemetry.metrics import Metrics
+from gateway.telemetry.pricing import PriceBook
+from gateway.telemetry.recorder import Telemetry
+from gateway.telemetry.usage import NullSink, RedisStreamSink
 
 log = logging.getLogger(__name__)
 
@@ -51,6 +55,7 @@ class GatewayState:
     breaker_sync: BreakerSync | None = None
     cache: SemanticCache | None = None
     router: SemanticRouter | None = None
+    telemetry: Telemetry | None = None
 
 
 def build_embedder(settings: Settings) -> Embedder:
@@ -186,7 +191,15 @@ def build_state(
     )
     cache = build_cache(settings, redis)
     router = build_router(settings, registry, config_store, cache)
-    service = ChatService(settings, registry, config_store, limiter, caller, cache, router)
+    metrics = Metrics(max_tenants=settings.metrics_max_tenants)
+    metrics.watch_breakers(breakers.snapshot)
+    telemetry = Telemetry(
+        metrics,
+        PriceBook.from_toml(settings.pricing_path),
+        RedisStreamSink(redis, stream=settings.usage_stream) if redis is not None else NullSink(),
+    )
+    metrics.usage_dropped.set_function(lambda: float(getattr(telemetry.sink, "dropped", 0)))
+    service = ChatService(settings, registry, config_store, limiter, caller, cache, router, telemetry)
     return GatewayState(
         settings=settings,
         registry=registry,
@@ -199,6 +212,7 @@ def build_state(
         breaker_sync=BreakerSync(redis, breakers) if redis is not None else None,
         cache=cache,
         router=router,
+        telemetry=telemetry,
     )
 
 
@@ -221,19 +235,23 @@ def create_app(
         if state.breaker_sync:
             await state.breaker_sync.stop()
         await state.service.aclose()
+        if state.telemetry is not None:
+            await state.telemetry.sink.aclose()
         await state.registry.aclose()
         if state.cache is not None and state.cache.embedder is not None:
             await state.cache.embedder.aclose()
         if state.redis is not None:
             await state.redis.aclose()
 
-    app = FastAPI(title="LLM Gateway", version="0.4.0", lifespan=lifespan)
+    app = FastAPI(title="LLM Gateway", version="0.5.0", lifespan=lifespan)
     # State is built eagerly (not in lifespan) so tests and embedded use work without a server.
     app.state.gateway = state
 
     @app.exception_handler(GatewayError)
-    async def gateway_error_handler(_: Request, exc: GatewayError) -> JSONResponse:
+    async def gateway_error_handler(request: Request, exc: GatewayError) -> JSONResponse:
         headers = dict(exc.headers)
+        if request_id := getattr(request.state, "request_id", None):
+            headers["x-request-id"] = request_id
         if exc.retry_after:
             headers["Retry-After"] = str(int(exc.retry_after + 0.999))
         return JSONResponse(exc.to_body(), status_code=exc.status_code, headers=headers or None)

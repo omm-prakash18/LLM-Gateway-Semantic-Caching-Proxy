@@ -6,14 +6,17 @@ Stages, in order:
   3. route / chain    (Part 4)  model="auto": complexity score -> tier -> chain (reuses the cache
                                 embedding); explicit model: requested target + fallbacks (Part 2)
   4. resilient call   (Part 2)  breakers, retries, AIMD admission, fallback
-  5. settle           (Part 2/3) correct the token estimate with real usage; store in cache
-     [metering        (Part 5)]
+  5. settle           (Part 2/3/5) correct the token estimate with real usage, store the answer
+                                in the cache, record metrics + one usage event (cost and
+                                counterfactual cost)
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import time
+import uuid
 from collections.abc import AsyncIterator, Coroutine
 from dataclasses import dataclass, field
 from typing import Any
@@ -22,14 +25,15 @@ from gateway.auth.tenants import ConfigStore, Tenant
 from gateway.cache.replay import aiter_chunks, response_to_chunks
 from gateway.cache.semantic_cache import CacheLookup, SemanticCache
 from gateway.config import Settings
-from gateway.errors import InvalidRequestError, ModelNotFoundError
+from gateway.errors import GatewayError, InvalidRequestError, ModelNotFoundError
 from gateway.providers.base import Target
 from gateway.providers.registry import ProviderRegistry
 from gateway.ratelimit.limiter import Decision, RateLimiter, RateLimitExceeded
 from gateway.resilience.fallback import Attempt, ResilientCaller
 from gateway.router.router import RouteDecision, SemanticRouter, is_routed
-from gateway.schemas import ChatCompletionChunk, ChatCompletionRequest, ChatCompletionResponse
+from gateway.schemas import ChatCompletionChunk, ChatCompletionRequest, ChatCompletionResponse, Usage
 from gateway.streaming.sse import StreamCollector
+from gateway.telemetry.recorder import RequestContext, Telemetry
 from gateway.tokens import estimate_prompt_tokens
 
 log = logging.getLogger(__name__)
@@ -47,9 +51,12 @@ class StreamResult:
     attempts: list[Attempt] = field(default_factory=list)
     cache: CacheLookup | None = None
     route: RouteDecision | None = None
+    request_id: str | None = None
 
     def headers(self, tenant: Tenant) -> dict[str, str]:
         h = self.rate_limit.headers(tenant) if self.rate_limit else {}
+        if self.request_id:
+            h["x-request-id"] = self.request_id
         if self.target:
             h["x-gateway-target"] = str(self.target)
         if self.route is not None:
@@ -74,6 +81,7 @@ class ChatService:
         caller: ResilientCaller,
         cache: SemanticCache | None = None,
         router: SemanticRouter | None = None,
+        telemetry: Telemetry | None = None,
     ) -> None:
         self.settings = settings
         self.registry = registry
@@ -82,44 +90,67 @@ class ChatService:
         self.caller = caller
         self.cache = cache
         self.router = router
+        self.telemetry = telemetry
         self._background: set[asyncio.Task[Any]] = set()
 
     # -- public API -----------------------------------------------------------------------------
     async def stream(
-        self, req: ChatCompletionRequest, tenant: Tenant, *, bypass_cache: bool = False
+        self,
+        req: ChatCompletionRequest,
+        tenant: Tenant,
+        *,
+        bypass_cache: bool = False,
+        request_id: str | None = None,
     ) -> StreamResult:
-        decision, est_tokens = await self._admit(req, tenant)
+        ctx = RequestContext(request_id or uuid.uuid4().hex, tenant, req)
+        try:
+            decision, est_tokens = await self._admit(req, tenant)
+        except GatewayError as exc:
+            self._finish(ctx, None, str(exc.status_code))
+            raise
 
-        lookup = None
         if self.cache is not None:
-            lookup = await self.cache.lookup(tenant, req, bypass=bypass_cache)
-            if lookup.hit and lookup.response is not None:
+            ctx.lookup = await self.cache.lookup(tenant, req, bypass=bypass_cache)
+            if ctx.lookup.hit and ctx.lookup.response is not None:
                 self._spawn(self.limiter.reconcile(tenant, est_tokens, 0))  # served for free
-                self._spawn(self.cache.promote(tenant, lookup))
-                chunks = response_to_chunks(lookup.response)
-                return StreamResult(chunks[0], aiter_chunks(chunks[1:]), None, decision, [], lookup)
+                self._spawn(self.cache.promote(tenant, ctx.lookup))
+                chunks = response_to_chunks(ctx.lookup.response)
+                ctx.first_ready = time.perf_counter()
+                rest = self._finish_after(aiter_chunks(chunks[1:]), ctx)
+                return StreamResult(chunks[0], rest, None, decision, [], ctx.lookup, None, ctx.request_id)
 
-        route = None
         try:
             if is_routed(req.model):
                 if self.router is None:
                     raise InvalidRequestError("model routing ('auto') is disabled on this gateway")
-                route = await self.router.route(tenant, req, lookup.embedding if lookup else None)
-                chain = route.chain
+                embedding = ctx.lookup.embedding if ctx.lookup else None
+                ctx.route = await self.router.route(tenant, req, embedding)
+                chain = ctx.route.chain
             else:
                 chain = self.chain_for(req)
             call = await self.caller.stream(chain, req, priority=tenant.priority)
-        except BaseException:
+        except BaseException as exc:
             # Nothing was generated: give the reserved tokens back (the request slot stays used).
             self._spawn(self.limiter.reconcile(tenant, est_tokens, 0))
+            status = str(exc.status_code) if isinstance(exc, GatewayError) else "error"
+            self._finish(ctx, None, status)
             raise
-        rest = self._settle(call.first, call.rest, tenant, est_tokens, lookup)
-        return StreamResult(call.first, rest, call.target, decision, call.attempts, lookup, route)
+        ctx.target, ctx.attempts, ctx.upstream_wait_s = call.target, call.attempts, call.upstream_wait_s
+        ctx.first_ready = time.perf_counter()
+        rest = self._settle(call.first, call.rest, tenant, est_tokens, ctx)
+        return StreamResult(
+            call.first, rest, call.target, decision, call.attempts, ctx.lookup, ctx.route, ctx.request_id
+        )
 
     async def complete(
-        self, req: ChatCompletionRequest, tenant: Tenant, *, bypass_cache: bool = False
+        self,
+        req: ChatCompletionRequest,
+        tenant: Tenant,
+        *,
+        bypass_cache: bool = False,
+        request_id: str | None = None,
     ) -> tuple[ChatCompletionResponse, StreamResult]:
-        result = await self.stream(req, tenant, bypass_cache=bypass_cache)
+        result = await self.stream(req, tenant, bypass_cache=bypass_cache, request_id=request_id)
         collector = StreamCollector()
         if result.first is not None:
             collector.add(result.first)
@@ -154,6 +185,8 @@ class ChatService:
         )
         decision = await self.limiter.acquire(tenant, est)
         if not decision.allowed:
+            if self.telemetry is not None:
+                self.telemetry.rate_limited(tenant)
             raise RateLimitExceeded(
                 f"rate limit exceeded for tenant '{tenant.id}'",
                 retry_after=max(decision.retry_after_s, 0.001),
@@ -167,25 +200,49 @@ class ChatService:
         rest: AsyncIterator[ChatCompletionChunk],
         tenant: Tenant,
         est_tokens: int,
-        lookup: CacheLookup | None,
+        ctx: RequestContext,
     ) -> AsyncIterator[ChatCompletionChunk]:
         collector = StreamCollector()
         if first is not None:
             collector.add(first)
-        completed = False
+        status = "client_disconnect"
         try:
             async for chunk in rest:
                 collector.add(chunk)
                 yield chunk
-            completed = True
+            status = "ok"
+        except GatewayError:
+            status = "upstream_error"  # failed mid-stream, after the first token
+            raise
         finally:
             # If the client disconnected before usage arrived, keep the estimate charged.
             usage = collector.usage
             actual = usage.total_tokens if usage else est_tokens
             self._spawn(self.limiter.reconcile(tenant, est_tokens, actual))
             # Only complete answers are cached (not ones cut short by a disconnect or error).
-            if completed and self.cache is not None and lookup is not None and lookup.status == "miss":
+            lookup = ctx.lookup
+            if status == "ok" and self.cache is not None and lookup is not None and lookup.status == "miss":
                 self._spawn(self.cache.store(tenant, lookup, collector.to_response()))
+            self._finish(ctx, usage, status)
+
+    async def _finish_after(
+        self, rest: AsyncIterator[ChatCompletionChunk], ctx: RequestContext
+    ) -> AsyncIterator[ChatCompletionChunk]:
+        status = "client_disconnect"
+        try:
+            async for chunk in rest:
+                yield chunk
+            status = "ok"
+        finally:
+            self._finish(ctx, None, status)
+
+    def _finish(self, ctx: RequestContext, usage: Usage | None, status: str) -> None:
+        if self.telemetry is None:
+            return
+        try:
+            self.telemetry.finish(ctx, usage, status)
+        except Exception as exc:  # telemetry must never break a request
+            log.warning("telemetry failed: %s", exc)
 
     def _spawn(self, coro: Coroutine[Any, Any, Any]) -> None:
         """Fire-and-forget work that must not delay the response (but must not be lost)."""

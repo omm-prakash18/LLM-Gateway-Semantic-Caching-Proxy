@@ -1,0 +1,55 @@
+# USD per 1M tokens. Keys are "provider/model" or "provider/*" (wildcard for a whole provider).
+# `baseline` is the model every request is compared against to compute counterfactual cost
+# (what it would have cost to send everything to the frontier model).
+#
+# Anthropic list prices as of 2026-11 (https://platform.claude.com/docs/en/about-claude/pricing).
+# Self-hosted vLLM prices are an ASSUMPTION: amortized GPU cost per token for an 8B model on one
+# L4-class GPU at good utilization. Replace with your own numbers.
+
+baseline = "anthropic/claude-opus-5-5"
+
+[models."anthropic/claude-opus-5-5"]
+input = 4.00
+output = 20.00
+
+[models."anthropic/claude-sonnet-5-5"]
+input = 2.00
+output = 10.00
+
+[models."anthropic/claude-haiku-5-5"]
+input = 0.10
+output = 0.50
+
+[models."vllm/*"]
+input = 0.05
+output = 0.10
+
+# Mock providers are priced like the tier they stand in for, so local simulations produce
+# meaningful cost numbers.
+[models."mock/small-8b"]
+input = 0.05
+output = 0.10
+
+[models."mock/medium"]
+input = 2.00
+output = 10.00
+
+[models."mock/frontier"]
+input = 4.00
+output = 20.00
+
+[models."mock/*"]
+input = 4.00
+output = 20.00
+
+[models."mockb/small-8b"]
+input = 0.05
+output = 0.10
+
+[models."mockb/medium"]
+input = 2.00
+output = 10.00
+
+[models."mockb/*"]
+input = 4.00
+output = 20.00

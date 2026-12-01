@@ -92,6 +92,11 @@ class Settings(BaseSettings):
     embedding_batch_size: int = 64
     embedding_batch_wait_ms: float = 0.0  # 0 = adaptive "batch while busy"
 
+    # --- telemetry -------------------------------------------------------------------------
+    pricing_path: str = "config/pricing.toml"
+    usage_stream: str = "usage-events"
+    metrics_max_tenants: int = 100
+
     # --- semantic router -------------------------------------------------------------------
     router_enabled: bool = True
     router_model_dir: str = "gateway/router/models"

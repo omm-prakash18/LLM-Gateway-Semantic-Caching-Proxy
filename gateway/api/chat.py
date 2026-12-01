@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request, Response
@@ -26,6 +28,17 @@ def current_tenant(request: Request) -> Tenant:
     return state.authenticator.authenticate(extract_api_key(request.headers))
 
 
+_REQUEST_ID = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+
+
+def request_id_for(request: Request) -> str:
+    """Reuse a well-formed incoming x-request-id (end-to-end tracing), else generate one."""
+    incoming = request.headers.get("x-request-id", "")
+    rid = incoming if _REQUEST_ID.match(incoming) else uuid.uuid4().hex
+    request.state.request_id = rid
+    return rid
+
+
 def wants_cache_bypass(request: Request) -> bool:
     """Clients opt out per request with Cache-Control: no-store / no-cache, or x-gateway-cache: off."""
     cc = request.headers.get("cache-control", "").lower()
@@ -41,16 +54,17 @@ async def chat_completions(
     state = request.app.state.gateway
     service = state.service
     bypass = wants_cache_bypass(request)
+    rid = request_id_for(request)
 
     if not body.stream:
-        response, result = await service.complete(body, tenant, bypass_cache=bypass)
+        response, result = await service.complete(body, tenant, bypass_cache=bypass, request_id=rid)
         return Response(
             response.model_dump_json(exclude_none=True),
             media_type="application/json",
             headers=result.headers(tenant),
         )
 
-    result = await service.stream(body, tenant, bypass_cache=bypass)
+    result = await service.stream(body, tenant, bypass_cache=bypass, request_id=rid)
     return StreamingResponse(
         sse_stream(
             result.first,

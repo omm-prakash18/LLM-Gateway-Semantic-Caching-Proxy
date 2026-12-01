@@ -13,6 +13,8 @@ dependencies = [
     "orjson>=3.10",
     "redis[hiredis]>=5.2",
     "numpy>=2.1",
+    "prometheus-client>=0.21",
+    "asyncpg>=0.30",
 ]
 
 [project.optional-dependencies]

@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 
@@ -54,6 +55,7 @@ class ResilienceConfig:
 class Attempt:
     target: str
     outcome: str  # "ok" | "skipped_open" | "no_capacity" | "error_<status>"
+    elapsed_s: float = 0.0  # time spent waiting on the upstream for this attempt
 
 
 @dataclass
@@ -62,6 +64,8 @@ class CallResult:
     first: ChatCompletionChunk | None
     rest: AsyncIterator[ChatCompletionChunk]
     attempts: list[Attempt] = field(default_factory=list)
+    # Upstream time + retry backoff before the first chunk: NOT gateway processing overhead.
+    upstream_wait_s: float = 0.0
 
 
 class ResilientCaller:
@@ -100,6 +104,7 @@ class ResilientCaller:
         attempts: list[Attempt] = []
         last_error: ProviderError | None = None
         tries = 0
+        waited = 0.0
         queue_wait = (
             self.cfg.batch_queue_wait_s if priority == "batch" else self.cfg.interactive_queue_wait_s
         )
@@ -127,6 +132,7 @@ class ResilientCaller:
                 if last_error and last_error.retry_after:
                     delay = max(delay, min(last_error.retry_after, self.cfg.max_retry_after_wait_s))
                 await self.sleep(delay)
+                waited += delay
 
             limiter = self.limiter(name)
             # Only wait for a slot when this is the last option; otherwise spill over quickly.
@@ -139,11 +145,14 @@ class ResilientCaller:
             tries += 1
             adapter = self.registry.get(target.provider)
             chunks = adapter.stream(req, target.model, timeout=self.timeout_s)
+            started = time.perf_counter()
             try:
                 first = await anext(chunks, None)
             except ProviderError as exc:
+                elapsed = time.perf_counter() - started
+                waited += elapsed
                 self._fail(breaker, limiter, exc)
-                attempts.append(Attempt(name, f"error_{exc.upstream_status}"))
+                attempts.append(Attempt(name, f"error_{exc.upstream_status}", elapsed))
                 if not exc.retryable:
                     raise
                 last_error = exc
@@ -154,8 +163,11 @@ class ResilientCaller:
                 limiter.release("ignore")
                 raise
 
-            attempts.append(Attempt(name, "ok"))
-            return CallResult(target, first, self._watch(chunks, breaker, limiter), attempts)
+            elapsed = time.perf_counter() - started
+            attempts.append(Attempt(name, "ok", elapsed))
+            return CallResult(
+                target, first, self._watch(chunks, breaker, limiter), attempts, waited + elapsed
+            )
 
         if last_error is not None:
             raise last_error
