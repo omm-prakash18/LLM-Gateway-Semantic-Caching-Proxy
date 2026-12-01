@@ -1,0 +1,60 @@
+# Control plane: admin API (low traffic) and metering workers (scale on stream lag).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: admin
+  labels: {app: admin}
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: admin}
+  template:
+    metadata:
+      labels: {app: admin}
+    spec:
+      containers:
+        - name: admin
+          image: ghcr.io/your-org/llm-gateway:latest
+          command: ["/app/.venv/bin/uvicorn", "control_plane.app:create_admin_app", "--factory",
+                    "--host", "0.0.0.0", "--port", "8090"]
+          envFrom: [{secretRef: {name: admin-secrets}}]   # CP_DATABASE_URL, CP_REDIS_URL, CP_ADMIN_TOKEN
+          ports: [{containerPort: 8090, name: http}]
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: metering
+  labels: {app: metering}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: metering}
+  template:
+    metadata:
+      labels: {app: metering}
+    spec:
+      containers:
+        - name: metering
+          image: ghcr.io/your-org/llm-gateway:latest
+          command: ["/app/.venv/bin/python", "-m", "workers.metering"]
+          envFrom: [{secretRef: {name: gateway-secrets}}]  # GW_DATABASE_URL, GW_REDIS_URL
+          resources:
+            requests: {cpu: 250m, memory: 256Mi}
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: metering
+spec:
+  scaleTargetRef: {name: metering}
+  minReplicaCount: 1
+  maxReplicaCount: 8
+  triggers:
+    - type: redis-streams
+      metadata:
+        address: redis:6379
+        stream: usage-events
+        consumerGroup: metering
+        lagCount: "10000"       # one more worker per 10k unprocessed events

@@ -52,11 +52,14 @@ class StreamResult:
     cache: CacheLookup | None = None
     route: RouteDecision | None = None
     request_id: str | None = None
+    overhead_ms: float | None = None
 
     def headers(self, tenant: Tenant) -> dict[str, str]:
         h = self.rate_limit.headers(tenant) if self.rate_limit else {}
         if self.request_id:
             h["x-request-id"] = self.request_id
+        if self.overhead_ms is not None:
+            h["x-gateway-overhead-ms"] = f"{self.overhead_ms:.2f}"
         if self.target:
             h["x-gateway-target"] = str(self.target)
         if self.route is not None:
@@ -117,7 +120,10 @@ class ChatService:
                 chunks = response_to_chunks(ctx.lookup.response)
                 ctx.first_ready = time.perf_counter()
                 rest = self._finish_after(aiter_chunks(chunks[1:]), ctx)
-                return StreamResult(chunks[0], rest, None, decision, [], ctx.lookup, None, ctx.request_id)
+                return StreamResult(
+                    chunks[0], rest, None, decision, [], ctx.lookup, None, ctx.request_id,
+                    ctx.overhead_s * 1000,
+                )
 
         try:
             if is_routed(req.model):
@@ -139,7 +145,8 @@ class ChatService:
         ctx.first_ready = time.perf_counter()
         rest = self._settle(call.first, call.rest, tenant, est_tokens, ctx)
         return StreamResult(
-            call.first, rest, call.target, decision, call.attempts, ctx.lookup, ctx.route, ctx.request_id
+            call.first, rest, call.target, decision, call.attempts, ctx.lookup, ctx.route, ctx.request_id,
+            ctx.overhead_s * 1000,
         )
 
     async def complete(

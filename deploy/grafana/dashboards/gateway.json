@@ -1,0 +1,59 @@
+{
+  "title": "LLM Gateway",
+  "uid": "llm-gateway",
+  "schemaVersion": 39,
+  "refresh": "10s",
+  "time": {"from": "now-1h", "to": "now"},
+  "panels": [
+    {
+      "type": "stat", "title": "Savings vs all-frontier", "gridPos": {"x": 0, "y": 0, "w": 6, "h": 5},
+      "fieldConfig": {"defaults": {"unit": "percentunit", "decimals": 1}},
+      "targets": [{"expr": "1 - sum(increase(cost_usd_total{path=\"actual\"}[$__range])) / sum(increase(cost_usd_total{path=\"counterfactual\"}[$__range]))"}]
+    },
+    {
+      "type": "stat", "title": "Cache hit rate", "gridPos": {"x": 6, "y": 0, "w": 6, "h": 5},
+      "fieldConfig": {"defaults": {"unit": "percentunit", "decimals": 1}},
+      "targets": [{"expr": "sum(rate(gateway_requests_total{cache_status=~\"hit.*\"}[5m])) / sum(rate(gateway_requests_total[5m]))"}]
+    },
+    {
+      "type": "stat", "title": "Requests / s", "gridPos": {"x": 12, "y": 0, "w": 6, "h": 5},
+      "fieldConfig": {"defaults": {"unit": "reqps"}},
+      "targets": [{"expr": "sum(rate(gateway_requests_total[1m]))"}]
+    },
+    {
+      "type": "stat", "title": "Spend (range)", "gridPos": {"x": 18, "y": 0, "w": 6, "h": 5},
+      "fieldConfig": {"defaults": {"unit": "currencyUSD"}},
+      "targets": [{"expr": "sum(increase(cost_usd_total{path=\"actual\"}[$__range]))"}]
+    },
+    {
+      "type": "timeseries", "title": "Gateway overhead (SLO p99 < 15 ms)", "gridPos": {"x": 0, "y": 5, "w": 12, "h": 8},
+      "fieldConfig": {"defaults": {"unit": "s"}},
+      "targets": [
+        {"expr": "histogram_quantile(0.5, sum by (le) (rate(gateway_overhead_seconds_bucket[5m])))", "legendFormat": "p50"},
+        {"expr": "histogram_quantile(0.99, sum by (le) (rate(gateway_overhead_seconds_bucket[5m])))", "legendFormat": "p99"}
+      ]
+    },
+    {
+      "type": "timeseries", "title": "Requests by tier / cache", "gridPos": {"x": 12, "y": 5, "w": 12, "h": 8},
+      "fieldConfig": {"defaults": {"unit": "reqps", "custom": {"stacking": {"mode": "normal"}}}},
+      "targets": [{"expr": "sum by (route_tier, cache_status) (rate(gateway_requests_total[1m]))", "legendFormat": "{{route_tier}} / {{cache_status}}"}]
+    },
+    {
+      "type": "timeseries", "title": "Upstream time to first token p95", "gridPos": {"x": 0, "y": 13, "w": 12, "h": 8},
+      "fieldConfig": {"defaults": {"unit": "s"}},
+      "targets": [{"expr": "histogram_quantile(0.95, sum by (le, target) (rate(upstream_ttft_seconds_bucket[5m])))", "legendFormat": "{{target}}"}]
+    },
+    {
+      "type": "state-timeline", "title": "Circuit breakers (0 closed, 1 half-open, 2 open)", "gridPos": {"x": 12, "y": 13, "w": 12, "h": 8},
+      "targets": [{"expr": "circuit_breaker_state", "legendFormat": "{{target}}"}]
+    },
+    {
+      "type": "timeseries", "title": "Errors and rate-limit rejections", "gridPos": {"x": 0, "y": 21, "w": 24, "h": 7},
+      "fieldConfig": {"defaults": {"unit": "reqps"}},
+      "targets": [
+        {"expr": "sum by (target, outcome) (rate(upstream_errors_total[5m]))", "legendFormat": "upstream {{target}} {{outcome}}"},
+        {"expr": "sum by (tenant) (rate(ratelimit_rejections_total[5m]))", "legendFormat": "429 {{tenant}}"}
+      ]
+    }
+  ]
+}

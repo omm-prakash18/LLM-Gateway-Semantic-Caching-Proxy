@@ -125,10 +125,44 @@ Retrain with labeled production prompts (`--data labels.jsonl`) before relying o
 
 ## Status
 
-| Part | Status |
+All five parts are implemented ([docs/BACKEND_PARTS.md](docs/BACKEND_PARTS.md)):
+
+| Part | What's in it |
 |---|---|
-| 1 — Core Gateway & Providers | ✅ Done |
-| 2 — Traffic Control & Resilience | ✅ Done |
-| 3 — Semantic Cache | ✅ Done |
-| 4 — Semantic Router | ✅ Done |
-| 5 — Control Plane, Metering & Observability | ⏳ Next |
+| 1 — Core Gateway & Providers | OpenAI-compatible API; OpenAI / Anthropic / vLLM / mock adapters; unified SSE |
+| 2 — Traffic Control & Resilience | API keys, Redis token buckets (RPM + TPM), circuit breakers, fallback, retry budget, AIMD |
+| 3 — Semantic Cache | exact L1/L2 + Redis HNSW vector cache, batched embedding service |
+| 4 — Semantic Router | complexity classifier, tiers, upward-only fallback, training pipeline |
+| 5 — Control Plane & Observability | Postgres admin API, live config reload, metering worker, Prometheus/Grafana, k8s + KEDA |
+
+## Measured results (and their limits)
+
+Measured on a Windows laptop (Docker Desktop), mock upstreams. Treat them as a sanity check,
+not a benchmark.
+
+| What | Result |
+|---|---|
+| Gateway overhead, cache hit (Linux container) | p50 0.93 ms, p99 3.3 ms |
+| Gateway overhead, cache miss incl. rate limit + cache lookup + routing (Linux container) | p50 2.8 ms, p99 12.7 ms (SLO < 15 ms) |
+| Exact cache hit vs. 300 ms-TTFT upstream (end to end) | ~6 ms vs ~325 ms |
+| Gateway vs. a bare FastAPI app, same client | ~4 % lower throughput |
+| Config change (new key, revoked key) visible on the gateway | < 1 s (tested) |
+| Zipf workload, `model=auto` (`loadtest/run.py`) | 82–94 % cache hits, 87–96 % lower cost than all-frontier |
+
+**Not measured here:** absolute throughput. On this machine even a bare FastAPI app tops out at
+~200 RPS with a Python client, so the client is the bottleneck. Use `loadtest/k6.js` on Linux hardware
+to verify the 2,500 RPS target. The cost savings depend entirely on the workload's repetition and
+on how well the router is trained. The bundled router model is trained on synthetic data.
+
+## Running everything
+
+```bash
+docker compose -f deploy/docker-compose.yml up -d --build
+# gateway :8080 · admin API :8090 (token dev-admin-token) · embeddings :8081
+# Prometheus :9090 · Grafana :3000 (dashboard "LLM Gateway")
+uv run python -m loadtest.run --spawn          # quick local load + cost simulation
+k6 run -e URL=http://localhost:8080 loadtest/k6.js   # real throughput test (SLO thresholds)
+```
+
+Kubernetes manifests with per-plane autoscaling (HPA for gateways; KEDA on embedding queue time,
+vLLM queue depth / KV-cache usage, and metering stream lag) are in [deploy/k8s](deploy/k8s).

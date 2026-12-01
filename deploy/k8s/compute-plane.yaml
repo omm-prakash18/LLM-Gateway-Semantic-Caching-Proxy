@@ -1,0 +1,100 @@
+# AI compute plane (embeddings) and generation plane (vLLM). Each scales on its OWN saturation
+# signal via KEDA, never on gateway RPS: GPU pools are expensive and slow to start.
+# Requires KEDA (https://keda.sh) and a Prometheus scraping these pods.
+
+# ---------------------------------------------------------------- embeddings (GPU, TEI)
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: embeddings
+  labels: {app: embeddings}
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: embeddings}
+  template:
+    metadata:
+      labels: {app: embeddings}
+    spec:
+      nodeSelector: {pool: inference-small}
+      containers:
+        - name: tei
+          image: ghcr.io/huggingface/text-embeddings-inference:1.5
+          args: ["--model-id", "BAAI/bge-small-en-v1.5", "--max-batch-tokens", "16384",
+                 "--max-concurrent-requests", "2048"]
+          ports: [{containerPort: 80, name: http}]
+          resources:
+            limits: {nvidia.com/gpu: 1}
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: embeddings
+spec:
+  scaleTargetRef: {name: embeddings}
+  minReplicaCount: 2          # one per zone, always warm
+  maxReplicaCount: 8
+  triggers:
+    - type: prometheus
+      metadata:
+        serverAddress: http://prometheus:9090
+        # queue time is the saturation signal for a batching inference server
+        query: histogram_quantile(0.95, sum by (le) (rate(te_queue_duration_bucket[2m])))
+        threshold: "0.002"
+---
+# ---------------------------------------------------------------- vLLM 8B tier
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vllm-8b
+  labels: {app: vllm-8b}
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: vllm-8b}
+  template:
+    metadata:
+      labels: {app: vllm-8b}
+    spec:
+      nodeSelector: {pool: llm}
+      tolerations: [{key: nvidia.com/gpu, operator: Exists, effect: NoSchedule}]
+      containers:
+        - name: vllm
+          image: vllm/vllm-openai:v0.6.4
+          args:
+            - --model=meta-llama/Llama-3.1-8B-Instruct
+            - --enable-prefix-caching          # shared system prompts computed once
+            - --max-num-seqs=128
+            - --gpu-memory-utilization=0.90
+          ports: [{containerPort: 8000, name: http}]
+          resources:
+            limits: {nvidia.com/gpu: 1}
+          readinessProbe:                       # only Ready once weights are loaded
+            httpGet: {path: /health, port: http}
+            initialDelaySeconds: 60
+            periodSeconds: 10
+          volumeMounts: [{name: weights, mountPath: /root/.cache/huggingface}]
+      volumes:
+        - name: weights                         # pre-pulled weights: fast cold starts
+          persistentVolumeClaim: {claimName: model-weights, readOnly: true}
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: vllm-8b
+spec:
+  scaleTargetRef: {name: vllm-8b}
+  minReplicaCount: 2
+  maxReplicaCount: 20
+  cooldownPeriod: 600         # model load is slow: don't flap
+  triggers:
+    - type: prometheus        # requests queued per replica
+      metadata:
+        serverAddress: http://prometheus:9090
+        query: sum(vllm:num_requests_waiting{model_name="meta-llama/Llama-3.1-8B-Instruct"})
+        threshold: "5"
+    - type: prometheus        # KV-cache pressure
+      metadata:
+        serverAddress: http://prometheus:9090
+        query: avg(vllm:gpu_cache_usage_perc) * 100
+        threshold: "85"

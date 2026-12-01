@@ -1,0 +1,79 @@
+# I/O plane: stateless gateway pods. Scales on CPU (event-loop saturation), spread across zones.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gateway
+  labels: {app: gateway}
+spec:
+  replicas: 6
+  selector:
+    matchLabels: {app: gateway}
+  template:
+    metadata:
+      labels: {app: gateway}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
+    spec:
+      terminationGracePeriodSeconds: 130   # > uvicorn --timeout-graceful-shutdown so streams finish
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: {app: gateway}
+      containers:
+        - name: gateway
+          image: ghcr.io/your-org/llm-gateway:latest
+          ports: [{containerPort: 8080, name: http}]
+          envFrom:
+            - secretRef: {name: gateway-secrets}      # provider API keys, DB URL
+            - configMapRef: {name: gateway-config}    # GW_* settings
+          env:
+            - {name: GW_GATEWAY_PODS, value: "6"}     # local rate-limit fallback divides by this
+          resources:
+            requests: {cpu: "2", memory: 1Gi}
+            limits: {memory: 2Gi}                     # no CPU limit: avoid CFS throttling latency
+          readinessProbe:
+            httpGet: {path: /readyz, port: http}
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 10
+          lifecycle:
+            preStop:
+              exec: {command: ["sleep", "5"]}         # let the load balancer drain first
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: gateway
+spec:
+  selector: {app: gateway}
+  ports: [{port: 80, targetPort: http, name: http}]
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: gateway
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: gateway}
+  minReplicas: 6
+  maxReplicas: 40
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target: {type: Utilization, averageUtilization: 60}
+  behavior:
+    scaleDown:
+      stabilizationWindowSeconds: 300
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: gateway
+spec:
+  minAvailable: 70%
+  selector:
+    matchLabels: {app: gateway}

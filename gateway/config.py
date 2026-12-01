@@ -51,6 +51,10 @@ class Settings(BaseSettings):
     redis_url: str | None = "redis://localhost:6379/0"
     redis_socket_timeout_s: float = 0.1
     redis_connect_timeout_s: float = 0.2
+    # Each request does several Redis ops; size the pool for peak concurrency. When it's
+    # exhausted, requests wait up to redis_pool_wait_s for a free connection instead of failing.
+    redis_max_connections: int = 512
+    redis_pool_wait_s: float = 0.05
 
     # --- rate limiting ---------------------------------------------------------------------
     # Used only when Redis is down: each pod then enforces limit / gateway_pods locally.

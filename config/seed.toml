@@ -20,6 +20,14 @@ rpm = 120
 tpm = 2_000_000
 api_keys = ["sk-gw-dev-batch"]
 
+[[tenants]]
+id = "t_loadtest"
+name = "Load testing (high limits)"
+priority = "interactive"
+rpm = 10_000_000
+tpm = 10_000_000_000
+api_keys = ["sk-gw-dev-loadtest"]
+
 # Fallback chains for explicitly requested models: when the requested model's provider is failing
 # (open circuit, 429, 5xx), the gateway tries these targets in order.
 [fallbacks]
