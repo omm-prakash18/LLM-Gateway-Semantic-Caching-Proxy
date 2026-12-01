@@ -47,6 +47,39 @@ flowchart LR
     GW -. metrics .-> PROM[Prometheus / Grafana]
 ```
 
+## Quickstart
+
+Requires Python 3.12+ and [uv](https://docs.astral.sh/uv/).
+
+```bash
+uv sync                                   # install dependencies
+uv run uvicorn gateway.main:app --port 8080
+```
+
+The built-in `mock` provider works without any API keys:
+
+```bash
+curl -N http://localhost:8080/v1/chat/completions \
+  -H "content-type: application/json" \
+  -d '{"model":"mock/echo","stream":true,"messages":[{"role":"user","content":"hi"}]}'
+```
+
+Real providers are enabled by environment variables (see [.env.example](.env.example)). Models are
+addressed as `provider/model`, e.g. `anthropic/claude-sonnet-5-5`, `openai/<model>`, or
+`vllm/meta-llama/Llama-3.1-8B-Instruct`. Any OpenAI SDK works by pointing `base_url` at the gateway.
+
+Run the tests:
+
+```bash
+uv run pytest
+```
+
 ## Status
 
-Design phase. See the [roadmap](ARCHITECTURE.md#16-roadmap) for the implementation plan.
+| Part | Status |
+|---|---|
+| 1 — Core Gateway & Providers | ✅ Done |
+| 2 — Traffic Control & Resilience | ⏳ Next |
+| 3 — Semantic Cache | — |
+| 4 — Semantic Router | — |
+| 5 — Control Plane, Metering & Observability | — |

@@ -805,20 +805,22 @@ flowchart TB
 .
 ├── ARCHITECTURE.md              # this document
 ├── README.md
+├── pyproject.toml               # one uv-managed project for all Python services
 ├── gateway/                     # FastAPI data plane
-│   ├── app/
-│   │   ├── main.py              # app factory, routes, lifespan
-│   │   ├── api/                 # /v1/chat/completions, /v1/embeddings, health
-│   │   ├── auth/                # key hashing, tenant resolution
-│   │   ├── ratelimit/           # token bucket + Lua scripts
-│   │   ├── cache/               # exact + semantic cache
-│   │   ├── router/              # complexity classifier + tier mapping
-│   │   ├── providers/           # openai.py, anthropic.py, vllm.py adapters
-│   │   ├── streaming/           # SSE normalization
-│   │   ├── resilience/          # circuit breaker, retries, AIMD limiter
-│   │   ├── metering/            # usage events → Redis Streams
-│   │   └── telemetry/           # Prometheus + OTel
-│   └── tests/
+│   ├── main.py                  # app factory, error handlers, lifespan
+│   ├── service.py               # request pipeline (order of stages)
+│   ├── schemas.py               # OpenAI-compatible wire models
+│   ├── api/                     # /v1/chat/completions, /v1/models, health
+│   ├── auth/                    # key hashing, tenant resolution
+│   ├── ratelimit/               # token bucket + Lua scripts
+│   ├── cache/                   # exact + semantic cache
+│   ├── router/                  # complexity classifier + tier mapping
+│   ├── providers/               # openai_compat.py, anthropic.py, mock.py adapters
+│   ├── streaming/               # SSE parsing, normalization, keep-alive
+│   ├── resilience/              # circuit breaker, retries, AIMD limiter
+│   ├── metering/                # usage events → Redis Streams
+│   └── telemetry/               # Prometheus + OTel
+├── tests/
 ├── control_plane/               # admin API + migrations (Alembic)
 ├── workers/                     # metering, cache eviction/warming, router retraining
 ├── inference/

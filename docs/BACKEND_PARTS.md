@@ -6,10 +6,10 @@ replaced on its own. See [ARCHITECTURE.md](../ARCHITECTURE.md) for the full desi
 
 | # | Part | One-line job | Folder |
 |---|------|--------------|--------|
-| 1 | **Core Gateway & Providers** | Accept OpenAI-style requests, call OpenAI / Anthropic / vLLM, stream back one unified SSE format | `gateway/app/{api,providers,streaming}` |
-| 2 | **Traffic Control & Resilience** | Authenticate tenants, rate-limit them, and keep requests flowing when providers fail | `gateway/app/{auth,ratelimit,resilience}` |
-| 3 | **Semantic Cache** | Answer repeated or similar questions from Redis in ≤ 10 ms | `gateway/app/cache` + `inference/embedding` |
-| 4 | **Semantic Router** | Send simple prompts to a cheap 8B model and hard ones to frontier models | `gateway/app/router` + `inference/vllm` |
+| 1 | **Core Gateway & Providers** | Accept OpenAI-style requests, call OpenAI / Anthropic / vLLM, stream back one unified SSE format | `gateway/{api,providers,streaming}` |
+| 2 | **Traffic Control & Resilience** | Authenticate tenants, rate-limit them, and keep requests flowing when providers fail | `gateway/{auth,ratelimit,resilience}` |
+| 3 | **Semantic Cache** | Answer repeated or similar questions from Redis in ≤ 10 ms | `gateway/cache` + `inference/embedding` |
+| 4 | **Semantic Router** | Send simple prompts to a cheap 8B model and hard ones to frontier models | `gateway/router` + `inference/vllm` |
 | 5 | **Control Plane, Metering & Observability** | Store tenants/policies, record usage and cost, expose metrics, dashboards, and load tests | `control_plane/`, `workers/`, `observability/`, `loadtest/` |
 
 ## How the parts fit in one request
@@ -67,7 +67,7 @@ class ConfigStore(Protocol):
 ```
 
 The shared types (`UnifiedRequest`, `UnifiedChunk`, `Tenant`, `UsageEvent`, …) live in
-`gateway/app/schemas/` and belong to Part 1.
+`gateway/schemas/` and belong to Part 1.
 
 ---
 
@@ -85,11 +85,11 @@ The shared types (`UnifiedRequest`, `UnifiedChunk`, `Tenant`, `UsageEvent`, …)
 
 **Key files**
 ```text
-gateway/app/main.py
-gateway/app/api/chat.py, embeddings.py, health.py
-gateway/app/schemas/unified.py
-gateway/app/providers/base.py, openai.py, anthropic.py, vllm.py, mock.py
-gateway/app/streaming/sse.py
+gateway/main.py
+gateway/api/chat.py, embeddings.py, health.py
+gateway/schemas/unified.py
+gateway/providers/base.py, openai.py, anthropic.py, vllm.py, mock.py
+gateway/streaming/sse.py
 ```
 
 **Tech:** FastAPI, Uvicorn (uvloop, httptools), Pydantic v2, httpx, orjson.
@@ -119,9 +119,9 @@ gateway/app/streaming/sse.py
 
 **Key files**
 ```text
-gateway/app/auth/keys.py, tenant_cache.py
-gateway/app/ratelimit/token_bucket.lua, redis_limiter.py, local_limiter.py
-gateway/app/resilience/circuit_breaker.py, retry.py, fallback.py, admission.py
+gateway/auth/keys.py, tenant_cache.py
+gateway/ratelimit/token_bucket.lua, redis_limiter.py, local_limiter.py
+gateway/resilience/circuit_breaker.py, retry.py, fallback.py, admission.py
 ```
 
 **Tech:** Redis (Lua scripts, pub/sub), `redis.asyncio` + hiredis, asyncio.
@@ -151,8 +151,8 @@ gateway/app/resilience/circuit_breaker.py, retry.py, fallback.py, admission.py
 
 **Key files**
 ```text
-gateway/app/cache/canonical.py, namespace.py, exact.py, vector.py, semantic_cache.py
-gateway/app/cache/embedding_client.py
+gateway/cache/canonical.py, namespace.py, exact.py, vector.py, semantic_cache.py
+gateway/cache/embedding_client.py
 inference/embedding/  (TEI/Triton config, ONNX export script)
 workers/cache_eviction.py
 ```
@@ -183,8 +183,8 @@ workers/cache_eviction.py
 
 **Key files**
 ```text
-gateway/app/router/features.py, classifier.py, tiers.py, router.py
-gateway/app/router/models/router-v1.joblib
+gateway/router/features.py, classifier.py, tiers.py, router.py
+gateway/router/models/router-v1.joblib
 inference/vllm/  (launch args per GPU, docker-compose service)
 workers/router_training/build_dataset.py, train.py, evaluate.py
 ```
@@ -220,9 +220,9 @@ workers/router_training/build_dataset.py, train.py, evaluate.py
 ```text
 control_plane/app/main.py, routers/tenants.py, keys.py, policies.py
 control_plane/migrations/
-gateway/app/metering/stream_sink.py
-gateway/app/config/snapshot.py
-gateway/app/telemetry/metrics.py, tracing.py
+gateway/metering/stream_sink.py
+gateway/config/snapshot.py
+gateway/telemetry/metrics.py, tracing.py
 workers/metering_consumer.py
 observability/grafana/*.json, prometheus/alerts.yml
 loadtest/k6/*.js
