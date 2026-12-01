@@ -55,3 +55,4 @@ ignore = ["ASYNC109"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["E501"]  # recorded SSE fixtures are clearer on one line
+"scripts/*" = ["E501"]  # one-line check descriptions read better
