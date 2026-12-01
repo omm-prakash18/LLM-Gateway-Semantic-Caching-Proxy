@@ -19,6 +19,9 @@ def auth(key: str) -> dict:
     return {"authorization": f"Bearer {key}"}
 
 
+NO_CACHE = {"cache-control": "no-store"}  # these tests exercise the upstream path
+
+
 # ------------------------------------------------------------------------------- auth
 
 
@@ -70,7 +73,7 @@ async def test_provider_outage_fails_over_with_zero_client_errors(
 
     statuses, targets = [], []
     for _ in range(30):
-        r = await client.post(CHAT, json=body("mock/primary"))
+        r = await client.post(CHAT, json=body("mock/primary"), headers=NO_CACHE)
         statuses.append(r.status_code)
         targets.append(r.headers.get("x-gateway-target"))
 
@@ -84,7 +87,7 @@ async def test_provider_outage_fails_over_with_zero_client_errors(
     mock_adapter.fail_status = None
     breaker_clock.advance(6)
     targets = [
-        (await client.post(CHAT, json=body("mock/primary"))).headers["x-gateway-target"] for _ in range(5)
+        (await client.post(CHAT, json=body("mock/primary"), headers=NO_CACHE)).headers["x-gateway-target"] for _ in range(5)
     ]
     assert targets == ["mock/primary"] * 5
     breakers = client._transport.app.state.gateway.breakers.snapshot()  # type: ignore[attr-defined]
@@ -104,7 +107,7 @@ async def test_fallback_happens_before_first_token_for_streams(client, mock_adap
 
 async def test_client_errors_are_not_retried_or_failed_over(client, mock_adapter: MockAdapter, backup_adapter):
     mock_adapter.fail_status = 400
-    r = await client.post(CHAT, json=body("mock/primary"))
+    r = await client.post(CHAT, json=body("mock/primary"), headers=NO_CACHE)
     assert r.status_code == 400
     assert backup_adapter.calls == 0
     assert mock_adapter.calls == 1
@@ -113,7 +116,7 @@ async def test_client_errors_are_not_retried_or_failed_over(client, mock_adapter
 async def test_all_targets_down_returns_last_upstream_error(client, mock_adapter, backup_adapter):
     mock_adapter.fail_status = 503
     backup_adapter.fail_status = 503
-    r = await client.post(CHAT, json=body("mock/primary"))
+    r = await client.post(CHAT, json=body("mock/primary"), headers=NO_CACHE)
     assert r.status_code == 503
     assert mock_adapter.calls + backup_adapter.calls == 3  # max_attempts
 
@@ -121,7 +124,7 @@ async def test_all_targets_down_returns_last_upstream_error(client, mock_adapter
 async def test_failed_request_refunds_reserved_tokens(client, app, mock_adapter, backup_adapter):
     mock_adapter.fail_status = 503
     backup_adapter.fail_status = 503
-    await client.post(CHAT, json=body("mock/primary"))
+    await client.post(CHAT, json=body("mock/primary"), headers=NO_CACHE)
     await app.state.gateway.service.aclose()  # wait for background reconciliation
     tenant = app.state.gateway.authenticator.authenticate(TEST_KEY)
     decision = await app.state.gateway.limiter.acquire(tenant, 0)

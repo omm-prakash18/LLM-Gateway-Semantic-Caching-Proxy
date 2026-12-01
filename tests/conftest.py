@@ -35,6 +35,8 @@ def settings() -> Settings:
         auth_required=True,
         redis_url=None,
         sse_ping_interval_s=15,
+        vector_store="memory",  # fakeredis has no RediSearch
+        cache_embed_timeout_ms=200,  # generous: Windows timer resolution is ~15 ms
     )
 
 

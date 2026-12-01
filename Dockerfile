@@ -10,10 +10,11 @@ COPY --from=ghcr.io/astral-sh/uv:0.5.11 /uv /usr/local/bin/uv
 WORKDIR /app
 
 # Dependencies first (cached layer), then the source.
-COPY pyproject.toml uv.lock ./
+COPY pyproject.toml uv.lock README.md ./
 RUN uv sync --frozen --no-dev --no-install-project
 
 COPY gateway ./gateway
+COPY inference ./inference
 COPY config ./config
 RUN uv sync --frozen --no-dev
 

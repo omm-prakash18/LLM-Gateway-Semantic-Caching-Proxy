@@ -68,14 +68,15 @@ class MockAdapter(ProviderAdapter):
 
         yield chunk(Delta(role="assistant", content=""))
         words = self.reply_text(req, model).split(" ")
+        finish = "stop"
         limit = req.output_token_limit()
-        if limit:
-            words = words[:limit]
+        if limit and len(words) > limit:
+            words, finish = words[:limit], "length"
         for i, word in enumerate(words):
             if self.token_delay_ms:
                 await asyncio.sleep(self.token_delay_ms / 1000)
             yield chunk(Delta(content=word if i == 0 else " " + word))
-        yield chunk(Delta(), finish="stop")
+        yield chunk(Delta(), finish=finish)
 
         prompt_tokens = estimate_prompt_tokens(req)
         yield ChatCompletionChunk(

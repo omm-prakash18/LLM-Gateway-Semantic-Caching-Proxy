@@ -10,6 +10,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+import httpx
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -18,6 +19,11 @@ from redis.asyncio import Redis
 from gateway.api import chat, meta
 from gateway.auth.keys import Authenticator
 from gateway.auth.tenants import ConfigStore, StaticConfigStore
+from gateway.cache.embeddings import BatchingEmbedder, Embedder, HashingEmbedder, OpenAICompatibleEmbedder
+from gateway.cache.exact import ExactCache
+from gateway.cache.keys import CachePolicy
+from gateway.cache.semantic_cache import CacheConfig, SemanticCache
+from gateway.cache.vector_store import InMemoryVectorStore, RedisVectorStore, VectorStore
 from gateway.config import Settings, get_settings
 from gateway.errors import GatewayError
 from gateway.providers.registry import ProviderRegistry
@@ -42,6 +48,66 @@ class GatewayState:
     service: ChatService
     redis: Redis | None = None
     breaker_sync: BreakerSync | None = None
+    cache: SemanticCache | None = None
+
+
+def build_embedder(settings: Settings) -> Embedder:
+    if settings.embedding_backend == "openai":
+        if not settings.embedding_base_url:
+            raise ValueError("GW_EMBEDDING_BASE_URL is required for embedding_backend=openai")
+        client = httpx.AsyncClient(
+            base_url=settings.embedding_base_url.rstrip("/") + "/",
+            timeout=httpx.Timeout(1.0, connect=0.5),
+            limits=httpx.Limits(max_connections=64, max_keepalive_connections=32),
+        )
+        key = settings.embedding_api_key.get_secret_value() if settings.embedding_api_key else None
+        return OpenAICompatibleEmbedder(
+            client, model=settings.embedding_model, dim=settings.embedding_dim, api_key=key
+        )
+    return HashingEmbedder(settings.embedding_dim)
+
+
+def build_cache(settings: Settings, redis: Redis | None) -> SemanticCache | None:
+    if not settings.cache_enabled:
+        return None
+    exact = ExactCache(redis, l1_size=settings.cache_l1_size)
+    vectors: VectorStore | None = None
+    embedder: BatchingEmbedder | None = None
+    if settings.vector_store != "off":
+        embedder = BatchingEmbedder(
+            build_embedder(settings),
+            max_batch=settings.embedding_batch_size,
+            max_wait_s=settings.embedding_batch_wait_ms / 1000,
+        )
+        use_redis = settings.vector_store == "redis" or (settings.vector_store == "auto" and redis)
+        vectors = (
+            RedisVectorStore(redis, dim=settings.embedding_dim)
+            if use_redis and redis is not None
+            else InMemoryVectorStore()
+        )
+    return SemanticCache(
+        exact,
+        vectors,
+        embedder,
+        CacheConfig(
+            similarity_threshold=settings.cache_similarity_threshold,
+            ttl_s=settings.cache_ttl_s,
+            embed_timeout_s=settings.cache_embed_timeout_ms / 1000,
+            search_timeout_s=settings.cache_search_timeout_ms / 1000,
+            policy=CachePolicy(max_temperature=settings.cache_max_temperature),
+        ),
+    )
+
+
+async def init_cache(cache: SemanticCache | None) -> None:
+    """Create the Redis vector index; fall back to in-memory vectors if Redis can't provide one."""
+    if cache is None or not isinstance(cache.vectors, RedisVectorStore):
+        return
+    try:
+        await cache.vectors.ensure_index()
+    except Exception as exc:
+        log.warning("Redis vector search unavailable (%s); using in-memory vector store", exc)
+        cache.vectors = InMemoryVectorStore()
 
 
 def build_state(
@@ -89,7 +155,8 @@ def build_state(
         ),
         timeout_s=settings.upstream_timeout_s,
     )
-    service = ChatService(settings, registry, config_store, limiter, caller)
+    cache = build_cache(settings, redis)
+    service = ChatService(settings, registry, config_store, limiter, caller, cache)
     return GatewayState(
         settings=settings,
         registry=registry,
@@ -100,6 +167,7 @@ def build_state(
         service=service,
         redis=redis,
         breaker_sync=BreakerSync(redis, breakers) if redis is not None else None,
+        cache=cache,
     )
 
 
@@ -115,6 +183,7 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        await init_cache(state.cache)
         if state.breaker_sync:
             state.breaker_sync.start()
         yield
@@ -122,10 +191,12 @@ def create_app(
             await state.breaker_sync.stop()
         await state.service.aclose()
         await state.registry.aclose()
+        if state.cache is not None and state.cache.embedder is not None:
+            await state.cache.embedder.aclose()
         if state.redis is not None:
             await state.redis.aclose()
 
-    app = FastAPI(title="LLM Gateway", version="0.2.0", lifespan=lifespan)
+    app = FastAPI(title="LLM Gateway", version="0.3.0", lifespan=lifespan)
     # State is built eagerly (not in lifespan) so tests and embedded use work without a server.
     app.state.gateway = state
 

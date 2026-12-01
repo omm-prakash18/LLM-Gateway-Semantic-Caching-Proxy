@@ -26,22 +26,31 @@ def current_tenant(request: Request) -> Tenant:
     return state.authenticator.authenticate(extract_api_key(request.headers))
 
 
+def wants_cache_bypass(request: Request) -> bool:
+    """Clients opt out per request with Cache-Control: no-store / no-cache, or x-gateway-cache: off."""
+    cc = request.headers.get("cache-control", "").lower()
+    if "no-store" in cc or "no-cache" in cc:
+        return True
+    return request.headers.get("x-gateway-cache", "").lower() in ("off", "bypass", "false")
+
+
 @router.post("/v1/chat/completions")
 async def chat_completions(
     body: ChatCompletionRequest, request: Request, tenant: Annotated[Tenant, Depends(current_tenant)]
 ) -> Response:
     state = request.app.state.gateway
     service = state.service
+    bypass = wants_cache_bypass(request)
 
     if not body.stream:
-        response, result = await service.complete(body, tenant)
+        response, result = await service.complete(body, tenant, bypass_cache=bypass)
         return Response(
             response.model_dump_json(exclude_none=True),
             media_type="application/json",
             headers=result.headers(tenant),
         )
 
-    result = await service.stream(body, tenant)
+    result = await service.stream(body, tenant, bypass_cache=bypass)
     return StreamingResponse(
         sse_stream(
             result.first,

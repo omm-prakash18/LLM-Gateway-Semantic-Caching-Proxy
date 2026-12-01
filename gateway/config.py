@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from functools import lru_cache
+from typing import Literal
 
 from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -68,6 +69,28 @@ class Settings(BaseSettings):
     breaker_max_cooldown_s: float = 300.0
     interactive_queue_wait_s: float = 2.0
     batch_queue_wait_s: float = 30.0
+
+    # --- semantic cache --------------------------------------------------------------------
+    cache_enabled: bool = True
+    cache_similarity_threshold: float = 0.94
+    cache_ttl_s: int = 86_400
+    cache_max_temperature: float = 0.3
+    cache_embed_timeout_ms: float = 10.0
+    cache_search_timeout_ms: float = 5.0
+    cache_l1_size: int = 10_000
+    # "auto": Redis Stack vector index if available, else process memory
+    vector_store: Literal["auto", "redis", "memory", "off"] = "auto"
+
+    # --- embeddings ------------------------------------------------------------------------
+    # "hashing": built-in, dependency-free, lexical only (dev/tests).
+    # "openai": any OpenAI-compatible /v1/embeddings server (TEI, bundled server, vLLM, OpenAI).
+    embedding_backend: Literal["hashing", "openai"] = "hashing"
+    embedding_base_url: str | None = None  # e.g. http://embeddings:8081/v1
+    embedding_model: str = "BAAI/bge-small-en-v1.5"
+    embedding_api_key: SecretStr | None = None
+    embedding_dim: int = 384
+    embedding_batch_size: int = 64
+    embedding_batch_wait_ms: float = 0.0  # 0 = adaptive "batch while busy"
 
 
 @lru_cache

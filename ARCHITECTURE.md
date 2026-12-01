@@ -299,12 +299,13 @@ Two layers, checked in order of cost:
 2. **Semantic cache** — Redis Stack vector index (HNSW, `DISTANCE_METRIC COSINE`).
 
 **Namespace (`ns`)** = hash of everything that must match *exactly* for a cached answer to be valid:
-model tier, system prompt, tool/function schemas, response format, temperature bucket. Only the
-*user content* is matched by similarity. This prevents serving an answer generated under a different
-system prompt.
+requested model, system prompt, **all earlier turns of the conversation**, tool/function schemas,
+tool choice, response format, stop sequences, temperature bucket. Only the *final user message* is
+matched by similarity. This prevents serving an answer generated under a different system prompt or
+a different conversation ("and what about Rome?" means different things after different histories).
 
-**What gets embedded:** the last user turn plus a compact digest of the previous turns (the last N
-characters). Long contexts are not embedded in full: that would cost more and match less well.
+**What gets embedded:** only the final user message (normalized whitespace). Embedding inputs stay
+short and bounded regardless of how long the conversation is, which keeps embedding cost flat.
 
 ```text
 FT.CREATE idx:semcache ON HASH PREFIX 1 sc:

@@ -76,11 +76,24 @@ Real providers are enabled by environment variables (see [.env.example](.env.exa
 addressed as `provider/model`, e.g. `anthropic/claude-sonnet-5-5`, `openai/<model>`, or
 `vllm/meta-llama/Llama-3.1-8B-Instruct`. Any OpenAI SDK works by pointing `base_url` at the gateway.
 
-Run the tests:
+Run the tests (Redis integration tests run automatically when a Redis Stack is reachable on
+`localhost:6379`, e.g. `docker compose -f deploy/docker-compose.yml up -d redis`):
 
 ```bash
 uv run pytest
 ```
+
+### Response headers worth knowing
+
+| Header | Meaning |
+|---|---|
+| `x-gateway-cache` | `hit-exact`, `hit-semantic`, `miss`, `bypass`, or `skip:<reason>` |
+| `x-gateway-cache-similarity` | cosine similarity of the best cached match |
+| `x-gateway-target` | which provider/model actually answered |
+| `x-gateway-attempts` | the retry / fallback path, when there was more than one attempt |
+| `x-ratelimit-remaining-requests` / `-tokens` | the tenant's remaining quota |
+
+Send `Cache-Control: no-store` (or `x-gateway-cache: off`) to skip the cache for one request.
 
 ## Status
 
@@ -88,6 +101,6 @@ uv run pytest
 |---|---|
 | 1 — Core Gateway & Providers | ✅ Done |
 | 2 — Traffic Control & Resilience | ✅ Done |
-| 3 — Semantic Cache | ⏳ Next |
-| 4 — Semantic Router | — |
+| 3 — Semantic Cache | ✅ Done |
+| 4 — Semantic Router | ⏳ Next |
 | 5 — Control Plane, Metering & Observability | — |

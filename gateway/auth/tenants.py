@@ -44,6 +44,8 @@ class Tenant:
     limits: RateLimitPolicy = field(default_factory=RateLimitPolicy)
     priority: Priority = "interactive"
     enabled: bool = True
+    cache_enabled: bool = True
+    cache_threshold: float | None = None  # per-tenant override of the similarity threshold
 
 
 ANONYMOUS = Tenant(
@@ -91,6 +93,8 @@ class StaticConfigStore:
                 name=t.get("name", ""),
                 priority=t.get("priority", "interactive"),
                 enabled=t.get("enabled", True),
+                cache_enabled=t.get("cache_enabled", True),
+                cache_threshold=t.get("cache_threshold"),
                 limits=RateLimitPolicy(
                     rpm=t.get("rpm", 600),
                     tpm=t.get("tpm", 1_000_000),
