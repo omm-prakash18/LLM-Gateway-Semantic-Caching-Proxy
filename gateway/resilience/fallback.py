@@ -1,0 +1,199 @@
+"""Executes a request against an ordered chain of targets with retries and fallback.
+
+For each attempt:
+1. skip targets whose circuit is open (instant, no timeout wasted),
+2. get a concurrency slot (AIMD); if none frees up in time, spill to the next target,
+3. call the adapter and wait for the FIRST chunk,
+4. on a retryable error: record it, back off (full jitter, honoring Retry-After up to a cap),
+   spend from the retry budget, and try the next target.
+
+Fallback is only possible before the first chunk is returned: after that the client already has
+partial output and a silent switch would duplicate or mix answers.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+from collections.abc import AsyncIterator, Awaitable, Callable
+from dataclasses import dataclass, field
+
+from gateway.auth.tenants import Priority
+from gateway.errors import GatewayError, ProviderError
+from gateway.providers.base import Target
+from gateway.providers.registry import ProviderRegistry
+from gateway.resilience.admission import AdaptiveConcurrencyLimiter
+from gateway.resilience.circuit_breaker import BreakerRegistry, CircuitBreaker
+from gateway.resilience.retry import RetryBudget, full_jitter_backoff
+from gateway.schemas import ChatCompletionChunk, ChatCompletionRequest
+
+log = logging.getLogger(__name__)
+
+OVERLOAD_STATUSES = frozenset({429, 503, 504, 529})
+
+
+class AllTargetsUnavailable(GatewayError):
+    status_code = 503
+    error_type = "service_unavailable"
+
+
+@dataclass
+class ResilienceConfig:
+    max_attempts: int = 3
+    backoff_base_s: float = 0.05
+    backoff_cap_s: float = 1.0
+    max_retry_after_wait_s: float = 2.0
+    interactive_queue_wait_s: float = 2.0
+    batch_queue_wait_s: float = 30.0
+    initial_concurrency: float = 128
+    max_concurrency: float = 1024
+
+
+@dataclass
+class Attempt:
+    target: str
+    outcome: str  # "ok" | "skipped_open" | "no_capacity" | "error_<status>"
+
+
+@dataclass
+class CallResult:
+    target: Target
+    first: ChatCompletionChunk | None
+    rest: AsyncIterator[ChatCompletionChunk]
+    attempts: list[Attempt] = field(default_factory=list)
+
+
+class ResilientCaller:
+    def __init__(
+        self,
+        registry: ProviderRegistry,
+        breakers: BreakerRegistry,
+        budget: RetryBudget,
+        config: ResilienceConfig | None = None,
+        *,
+        timeout_s: float = 60.0,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    ) -> None:
+        self.registry = registry
+        self.breakers = breakers
+        self.budget = budget
+        self.cfg = config or ResilienceConfig()
+        self.timeout_s = timeout_s
+        self.sleep = sleep
+        self.limiters: dict[str, AdaptiveConcurrencyLimiter] = {}
+
+    def limiter(self, name: str) -> AdaptiveConcurrencyLimiter:
+        lim = self.limiters.get(name)
+        if lim is None:
+            lim = self.limiters[name] = AdaptiveConcurrencyLimiter(
+                initial=self.cfg.initial_concurrency, max_limit=self.cfg.max_concurrency
+            )
+        return lim
+
+    async def stream(
+        self, chain: list[Target], req: ChatCompletionRequest, *, priority: Priority = "interactive"
+    ) -> CallResult:
+        if not chain:
+            raise AllTargetsUnavailable("no targets to try")
+        self.budget.record_request()
+        attempts: list[Attempt] = []
+        last_error: ProviderError | None = None
+        tries = 0
+        queue_wait = (
+            self.cfg.batch_queue_wait_s if priority == "batch" else self.cfg.interactive_queue_wait_s
+        )
+
+        # Walk the chain, wrapping around for retries, but never more than len*max_attempts steps
+        # (so a chain where every circuit is open terminates quickly).
+        for step in range(len(chain) * self.cfg.max_attempts):
+            if tries >= self.cfg.max_attempts:
+                break
+            target = chain[step % len(chain)]
+            name = str(target)
+            breaker = self.breakers.get(name)
+            if not breaker.allow_request():
+                attempts.append(Attempt(name, "skipped_open"))
+                continue
+
+            if tries > 0:
+                if not self.budget.try_spend():
+                    breaker.record_neutral()
+                    attempts.append(Attempt(name, "retry_budget_exhausted"))
+                    break
+                delay = full_jitter_backoff(
+                    tries, base_s=self.cfg.backoff_base_s, cap_s=self.cfg.backoff_cap_s
+                )
+                if last_error and last_error.retry_after:
+                    delay = max(delay, min(last_error.retry_after, self.cfg.max_retry_after_wait_s))
+                await self.sleep(delay)
+
+            limiter = self.limiter(name)
+            # Only wait for a slot when this is the last option; otherwise spill over quickly.
+            wait = queue_wait if len(chain) == 1 else min(queue_wait, 0.05)
+            if not await limiter.acquire(priority, wait):
+                breaker.record_neutral()
+                attempts.append(Attempt(name, "no_capacity"))
+                continue
+
+            tries += 1
+            adapter = self.registry.get(target.provider)
+            chunks = adapter.stream(req, target.model, timeout=self.timeout_s)
+            try:
+                first = await anext(chunks, None)
+            except ProviderError as exc:
+                self._fail(breaker, limiter, exc)
+                attempts.append(Attempt(name, f"error_{exc.upstream_status}"))
+                if not exc.retryable:
+                    raise
+                last_error = exc
+                log.info("attempt on %s failed (%s); trying next", name, exc.upstream_status)
+                continue
+            except BaseException:
+                breaker.record_neutral()
+                limiter.release("ignore")
+                raise
+
+            attempts.append(Attempt(name, "ok"))
+            return CallResult(target, first, self._watch(chunks, breaker, limiter), attempts)
+
+        if last_error is not None:
+            raise last_error
+        raise AllTargetsUnavailable(
+            "all providers are unavailable: " + ", ".join(f"{a.target}={a.outcome}" for a in attempts),
+            retry_after=1,
+        )
+
+    def _fail(
+        self, breaker: CircuitBreaker, limiter: AdaptiveConcurrencyLimiter, exc: ProviderError
+    ) -> None:
+        if exc.retryable:
+            breaker.record_failure()
+        else:
+            breaker.record_neutral()
+        limiter.release("overload" if exc.upstream_status in OVERLOAD_STATUSES else "ignore")
+
+    async def _watch(
+        self,
+        chunks: AsyncIterator[ChatCompletionChunk],
+        breaker: CircuitBreaker,
+        limiter: AdaptiveConcurrencyLimiter,
+    ) -> AsyncIterator[ChatCompletionChunk]:
+        """Pass chunks through; record the final outcome and free the concurrency slot."""
+        outcome = "ignore"
+        try:
+            async for chunk in chunks:
+                yield chunk
+            breaker.record_success()
+            outcome = "success"
+        except ProviderError as exc:
+            self._fail(breaker, limiter, exc)
+            outcome = ""
+            raise
+        finally:
+            if outcome == "ignore":
+                breaker.record_neutral()  # client disconnected mid-stream
+            if outcome != "":
+                limiter.release(outcome)
+            with contextlib.suppress(Exception):
+                await chunks.aclose()  # type: ignore[attr-defined]

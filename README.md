@@ -56,10 +56,18 @@ uv sync                                   # install dependencies
 uv run uvicorn gateway.main:app --port 8080
 ```
 
-The built-in `mock` provider works without any API keys:
+Or run the gateway with Redis Stack in Docker:
+
+```bash
+docker compose -f deploy/docker-compose.yml up --build
+```
+
+The built-in `mock` provider works without any provider API keys. Gateway keys and per-tenant
+limits come from [config/seed.toml](config/seed.toml) (dev key: `sk-gw-dev-demo`):
 
 ```bash
 curl -N http://localhost:8080/v1/chat/completions \
+  -H "authorization: Bearer sk-gw-dev-demo" \
   -H "content-type: application/json" \
   -d '{"model":"mock/echo","stream":true,"messages":[{"role":"user","content":"hi"}]}'
 ```
@@ -79,7 +87,7 @@ uv run pytest
 | Part | Status |
 |---|---|
 | 1 — Core Gateway & Providers | ✅ Done |
-| 2 — Traffic Control & Resilience | ⏳ Next |
-| 3 — Semantic Cache | — |
+| 2 — Traffic Control & Resilience | ✅ Done |
+| 3 — Semantic Cache | ⏳ Next |
 | 4 — Semantic Router | — |
 | 5 — Control Plane, Metering & Observability | — |

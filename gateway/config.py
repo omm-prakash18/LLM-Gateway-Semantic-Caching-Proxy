@@ -41,6 +41,34 @@ class Settings(BaseSettings):
     sse_ping_interval_s: float = 15.0
     sse_buffer_chunks: int = 64
 
+    # --- auth & tenants --------------------------------------------------------------------
+    auth_required: bool = True
+    seed_config_path: str = "config/seed.toml"
+    auth_cache_ttl_s: float = 60.0
+
+    # --- redis -----------------------------------------------------------------------------
+    redis_url: str | None = "redis://localhost:6379/0"
+    redis_socket_timeout_s: float = 0.1
+    redis_connect_timeout_s: float = 0.2
+
+    # --- rate limiting ---------------------------------------------------------------------
+    # Used only when Redis is down: each pod then enforces limit / gateway_pods locally.
+    gateway_pods: int = 1
+    # Completion tokens assumed for admission when the request sets no max_tokens;
+    # corrected after the response using real usage.
+    completion_tokens_estimate: int = 512
+
+    # --- resilience ------------------------------------------------------------------------
+    max_attempts: int = 3
+    retry_budget_ratio: float = 0.1
+    breaker_consecutive_failures: int = 5
+    breaker_failure_rate: float = 0.5
+    breaker_min_requests: int = 20
+    breaker_base_cooldown_s: float = 5.0
+    breaker_max_cooldown_s: float = 300.0
+    interactive_queue_wait_s: float = 2.0
+    batch_queue_wait_s: float = 30.0
+
 
 @lru_cache
 def get_settings() -> Settings:

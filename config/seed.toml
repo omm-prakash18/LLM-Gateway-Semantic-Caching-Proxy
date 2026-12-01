@@ -1,0 +1,27 @@
+# Development seed configuration, loaded by StaticConfigStore.
+# Part 5 replaces this with tenants/keys/policies stored in Postgres and managed via the admin API.
+#
+# `api_keys` are plaintext DEV-ONLY keys (hashed on load). For anything real use
+# `api_key_hashes = ["<sha256 hex>"]` so no plaintext key ever lands in a file.
+
+[[tenants]]
+id = "t_demo"
+name = "Demo tenant"
+priority = "interactive"
+rpm = 600
+tpm = 1_000_000
+api_keys = ["sk-gw-dev-demo"]
+
+[[tenants]]
+id = "t_batch"
+name = "Nightly batch jobs"
+priority = "batch"
+rpm = 120
+tpm = 2_000_000
+api_keys = ["sk-gw-dev-batch"]
+
+# Fallback chains: when the requested model's provider is failing (open circuit, 429, 5xx),
+# the gateway tries these targets in order. Part 4 adds tier-based chains for model="auto".
+[fallbacks]
+"anthropic/claude-sonnet-5-5" = ["anthropic/claude-haiku-5-5", "mock/echo"]
+"anthropic/claude-opus-5-5" = ["anthropic/claude-sonnet-5-5"]

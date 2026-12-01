@@ -5,7 +5,7 @@ import orjson
 from openai import AsyncOpenAI
 
 from gateway.providers.mock import MockAdapter
-from tests.conftest import parse_sse_body
+from tests.conftest import TEST_KEY, parse_sse_body
 
 CHAT = "/v1/chat/completions"
 
@@ -70,14 +70,14 @@ async def test_upstream_failure_before_first_token_returns_error_status(client, 
 async def test_models_and_health(client):
     assert (await client.get("/healthz")).json() == {"status": "ok"}
     assert (await client.get("/readyz")).status_code == 200
-    ids = [m["id"] for m in (await client.get("/v1/models")).json()["data"]]
-    assert ids == ["mock/echo"]
+    ids = sorted(m["id"] for m in (await client.get("/v1/models")).json()["data"])
+    assert ids == ["mock/echo", "mockb/backup"]
 
 
 async def test_official_openai_sdk_works_against_gateway(app):
-    """Drop-in compatibility: only base_url changes."""
+    """Drop-in compatibility: only base_url (and the gateway key) change."""
     http = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://gateway/v1")
-    sdk = AsyncOpenAI(api_key="sk-test", base_url="http://gateway/v1", http_client=http)
+    sdk = AsyncOpenAI(api_key=TEST_KEY, base_url="http://gateway/v1", http_client=http)
 
     resp = await sdk.chat.completions.create(
         model="mock/echo", messages=[{"role": "user", "content": "hi"}]

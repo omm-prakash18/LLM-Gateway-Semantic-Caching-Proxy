@@ -11,6 +11,7 @@ dependencies = [
     "pydantic-settings>=2.6",
     "httpx[http2]>=0.28",
     "orjson>=3.10",
+    "redis[hiredis]>=5.2",
 ]
 
 [dependency-groups]
@@ -20,6 +21,7 @@ dev = [
     "respx>=0.22",
     "openai>=1.50",
     "ruff>=0.8",
+    "fakeredis[lua]>=2.26",
 ]
 
 [build-system]

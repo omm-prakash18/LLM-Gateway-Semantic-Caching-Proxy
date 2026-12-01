@@ -17,6 +17,7 @@ class GatewayError(Exception):
         error_type: str | None = None,
         code: str | None = None,
         retry_after: float | None = None,
+        headers: dict[str, str] | None = None,
     ) -> None:
         super().__init__(message)
         self.message = message
@@ -26,6 +27,7 @@ class GatewayError(Exception):
             self.error_type = error_type
         self.code = code
         self.retry_after = retry_after
+        self.headers = headers or {}
 
     def to_body(self) -> dict:
         return {"error": {"message": self.message, "type": self.error_type, "code": self.code}}
