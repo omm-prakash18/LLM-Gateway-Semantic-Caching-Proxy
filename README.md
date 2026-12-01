@@ -5,6 +5,7 @@ An enterprise gateway that sits between application microservices and LLM provid
 outages, and routes each query to the cheapest model that can answer it well.
 
 **Read the full design:** [ARCHITECTURE.md](ARCHITECTURE.md)
+**Backend split into 5 buildable parts:** [docs/BACKEND_PARTS.md](docs/BACKEND_PARTS.md)
 
 ## Highlights
 
