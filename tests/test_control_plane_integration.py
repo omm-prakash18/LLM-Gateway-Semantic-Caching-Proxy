@@ -107,7 +107,7 @@ async def wait_for_status(gw, key: str, expected: int, timeout: float = 2.0) -> 
 
 
 async def test_migrations_are_idempotent(pool):
-    assert await migrate(pool) == ["001_init", "002_pii_mode"]
+    assert await migrate(pool) == ["001_init", "002_pii_mode", "003_bigint_limits"]
     assert await migrate(pool) == []
 
 
@@ -191,3 +191,15 @@ async def test_cache_purge_deletes_tenant_entries(admin, redis):
     assert r.json()["deleted_keys"] == 1
     assert await redis.get("ex:other-co:abc") == b"y"
     await redis.delete("ex:other-co:abc")
+
+
+async def test_seed_import_is_idempotent_and_never_overwrites(pool):
+    from control_plane.seed import import_seed
+
+    await migrate(pool)
+    first = await import_seed(pool, "config/seed.toml")
+    assert first["tenants"] >= 3 and first["keys"] >= 3
+    await pool.execute("UPDATE tenants SET rpm = 42 WHERE id = 't_demo'")
+    second = await import_seed(pool, "config/seed.toml")
+    assert second == {"tenants": 0, "keys": 0, "config": 0}
+    assert await pool.fetchval("SELECT rpm FROM tenants WHERE id = 't_demo'") == 42

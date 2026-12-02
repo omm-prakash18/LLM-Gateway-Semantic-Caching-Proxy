@@ -23,6 +23,7 @@ from pydantic import BaseModel, Field
 from redis.asyncio import Redis
 
 from control_plane.db import create_pool, migrate
+from control_plane.seed import import_seed
 from gateway.auth.pg_store import CHANNEL
 from gateway.auth.tenants import hash_api_key
 
@@ -62,6 +63,11 @@ class TenantPatch(BaseModel):
 TENANT_FIELDS = list(TenantIn.model_fields)
 
 
+async def notify_raw(redis: Redis | None, message: dict[str, Any]) -> None:
+    if redis is not None:
+        await redis.publish(CHANNEL, orjson.dumps(message))
+
+
 def require_admin(request: Request) -> None:
     supplied = request.headers.get("authorization", "").removeprefix("Bearer ").strip()
     expected: str = request.app.state.admin_token
@@ -87,6 +93,7 @@ def create_admin_app(
     # Cache entries may live on a separate Redis ("Redis B"); purges must go there.
     cache_redis_url = os.getenv("CP_REDIS_CACHE_URL") or os.getenv("GW_REDIS_CACHE_URL")
     token = admin_token or os.getenv("CP_ADMIN_TOKEN")
+    seed_path = os.getenv("CP_SEED_PATH")  # e.g. config/seed.toml: import missing dev tenants/keys
     if not token:
         raise RuntimeError("CP_ADMIN_TOKEN must be set (the admin API is never left open)")
 
@@ -97,6 +104,10 @@ def create_admin_app(
         app.state.redis = redis or (Redis.from_url(redis_url) if redis_url else None)
         app.state.cache_redis = Redis.from_url(cache_redis_url) if cache_redis_url else app.state.redis
         await migrate(app.state.pool)
+        if seed_path:
+            added = await import_seed(app.state.pool, seed_path)
+            if any(added.values()):
+                await notify_raw(app.state.redis, {"type": "reload"})
         yield
         if owns_pool:
             await app.state.pool.close()

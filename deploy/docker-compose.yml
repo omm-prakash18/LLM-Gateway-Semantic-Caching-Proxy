@@ -99,6 +99,7 @@ services:
       CP_REDIS_URL: redis://redis:6379/0
       CP_REDIS_CACHE_URL: redis://redis-cache:6379/0
       CP_ADMIN_TOKEN: dev-admin-token
+      CP_SEED_PATH: /app/config/seed.toml   # imports the dev tenants/keys if missing
     ports: ["8090:8090"]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8090/healthz')"]
