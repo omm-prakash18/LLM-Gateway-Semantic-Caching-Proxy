@@ -21,7 +21,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 
 from gateway.auth.tenants import Priority
-from gateway.errors import GatewayError, ProviderError
+from gateway.errors import DeadlineExceeded, GatewayError, ProviderError
 from gateway.providers.base import Target
 from gateway.providers.registry import ProviderRegistry
 from gateway.resilience.admission import AdaptiveConcurrencyLimiter
@@ -32,6 +32,12 @@ from gateway.schemas import ChatCompletionChunk, ChatCompletionRequest
 log = logging.getLogger(__name__)
 
 OVERLOAD_STATUSES = frozenset({429, 503, 504, 529})
+
+
+def _attempts_header(attempts: list[Attempt]) -> dict[str, str]:
+    if not attempts:
+        return {}
+    return {"x-gateway-attempts": ",".join(f"{a.target}:{a.outcome}" for a in attempts)}
 
 
 class AllTargetsUnavailable(GatewayError):
@@ -96,10 +102,22 @@ class ResilientCaller:
         return lim
 
     async def stream(
-        self, chain: list[Target], req: ChatCompletionRequest, *, priority: Priority = "interactive"
+        self,
+        chain: list[Target],
+        req: ChatCompletionRequest,
+        *,
+        priority: Priority = "interactive",
+        deadline: float | None = None,
     ) -> CallResult:
+        """``deadline`` is an absolute time.monotonic() value from the client's x-request-timeout.
+        Every wait (backoff, queue, upstream) is capped by the time left, and no attempt starts
+        after it has passed."""
         if not chain:
             raise AllTargetsUnavailable("no targets to try")
+
+        def remaining() -> float:
+            return deadline - time.monotonic() if deadline is not None else float("inf")
+
         self.budget.record_request()
         attempts: list[Attempt] = []
         last_error: ProviderError | None = None
@@ -112,7 +130,7 @@ class ResilientCaller:
         # Walk the chain, wrapping around for retries, but never more than len*max_attempts steps
         # (so a chain where every circuit is open terminates quickly).
         for step in range(len(chain) * self.cfg.max_attempts):
-            if tries >= self.cfg.max_attempts:
+            if tries >= self.cfg.max_attempts or remaining() <= 0:
                 break
             target = chain[step % len(chain)]
             name = str(target)
@@ -131,12 +149,16 @@ class ResilientCaller:
                 )
                 if last_error and last_error.retry_after:
                     delay = max(delay, min(last_error.retry_after, self.cfg.max_retry_after_wait_s))
+                if delay >= remaining():  # no time left to back off and still try again
+                    breaker.record_neutral()
+                    break
                 await self.sleep(delay)
                 waited += delay
 
             limiter = self.limiter(name)
             # Only wait for a slot when this is the last option; otherwise spill over quickly.
             wait = queue_wait if len(chain) == 1 else min(queue_wait, 0.05)
+            wait = max(0.0, min(wait, remaining()))
             if not await limiter.acquire(priority, wait):
                 breaker.record_neutral()
                 attempts.append(Attempt(name, "no_capacity"))
@@ -144,10 +166,22 @@ class ResilientCaller:
 
             tries += 1
             adapter = self.registry.get(target.provider)
-            chunks = adapter.stream(req, target.model, timeout=self.timeout_s)
+            budget = min(self.timeout_s, remaining())
+            chunks = adapter.stream(req, target.model, timeout=budget)
             started = time.perf_counter()
             try:
-                first = await anext(chunks, None)
+                if deadline is None:
+                    first = await anext(chunks, None)
+                else:
+                    first = await asyncio.wait_for(anext(chunks, None), budget)
+            except TimeoutError:
+                # The client's budget ran out; that says nothing about the provider's health.
+                breaker.record_neutral()
+                limiter.release("ignore")
+                attempts.append(Attempt(name, "deadline", time.perf_counter() - started))
+                raise DeadlineExceeded(
+                    f"x-request-timeout exceeded waiting for {name}", headers=_attempts_header(attempts)
+                ) from None
             except ProviderError as exc:
                 elapsed = time.perf_counter() - started
                 waited += elapsed
@@ -166,9 +200,14 @@ class ResilientCaller:
             elapsed = time.perf_counter() - started
             attempts.append(Attempt(name, "ok", elapsed))
             return CallResult(
-                target, first, self._watch(chunks, breaker, limiter), attempts, waited + elapsed
+                target, first, self._watch(chunks, breaker, limiter, deadline), attempts, waited + elapsed
             )
 
+        if deadline is not None and remaining() <= 0:
+            raise DeadlineExceeded(
+                "x-request-timeout exceeded before any provider answered",
+                headers=_attempts_header(attempts),
+            )
         if last_error is not None:
             raise last_error
         raise AllTargetsUnavailable(
@@ -190,12 +229,25 @@ class ResilientCaller:
         chunks: AsyncIterator[ChatCompletionChunk],
         breaker: CircuitBreaker,
         limiter: AdaptiveConcurrencyLimiter,
+        deadline: float | None = None,
     ) -> AsyncIterator[ChatCompletionChunk]:
-        """Pass chunks through; record the final outcome and free the concurrency slot."""
+        """Pass chunks through; record the final outcome and free the concurrency slot.
+        With a deadline, a stream still running when it passes is cut off with a 504."""
         outcome = "ignore"
         try:
-            async for chunk in chunks:
-                yield chunk
+            if deadline is None:
+                async for chunk in chunks:
+                    yield chunk
+            else:
+                while True:
+                    left = deadline - time.monotonic()
+                    try:
+                        chunk = await asyncio.wait_for(anext(chunks), max(left, 0.0))
+                    except StopAsyncIteration:
+                        break
+                    except TimeoutError:
+                        raise DeadlineExceeded("x-request-timeout exceeded mid-stream") from None
+                    yield chunk
             breaker.record_success()
             outcome = "success"
         except ProviderError as exc:

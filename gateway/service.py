@@ -104,6 +104,7 @@ class ChatService:
         *,
         bypass_cache: bool = False,
         request_id: str | None = None,
+        deadline: float | None = None,
     ) -> StreamResult:
         ctx = RequestContext(request_id or uuid.uuid4().hex, tenant, req)
         try:
@@ -134,7 +135,7 @@ class ChatService:
                 chain = ctx.route.chain
             else:
                 chain = self.chain_for(req)
-            call = await self.caller.stream(chain, req, priority=tenant.priority)
+            call = await self.caller.stream(chain, req, priority=tenant.priority, deadline=deadline)
         except BaseException as exc:
             # Nothing was generated: give the reserved tokens back (the request slot stays used).
             self._spawn(self.limiter.reconcile(tenant, est_tokens, 0))
@@ -156,8 +157,11 @@ class ChatService:
         *,
         bypass_cache: bool = False,
         request_id: str | None = None,
+        deadline: float | None = None,
     ) -> tuple[ChatCompletionResponse, StreamResult]:
-        result = await self.stream(req, tenant, bypass_cache=bypass_cache, request_id=request_id)
+        result = await self.stream(
+            req, tenant, bypass_cache=bypass_cache, request_id=request_id, deadline=deadline
+        )
         collector = StreamCollector()
         if result.first is not None:
             collector.add(result.first)

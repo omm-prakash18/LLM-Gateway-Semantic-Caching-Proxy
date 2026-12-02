@@ -43,6 +43,13 @@ class ModelNotFoundError(GatewayError):
     error_type = "invalid_request_error"
 
 
+class DeadlineExceeded(GatewayError):
+    """The client's own time budget (x-request-timeout) ran out."""
+
+    status_code = 504
+    error_type = "timeout"
+
+
 class ProviderError(GatewayError):
     """An upstream provider failed. ``upstream_status`` is what the provider returned;
     ``status_code`` is what the gateway returns to its own client."""

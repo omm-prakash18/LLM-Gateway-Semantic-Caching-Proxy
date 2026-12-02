@@ -56,6 +56,9 @@ class MockAdapter(ProviderAdapter):
                 retry_after=self.retry_after,
             )
         if self.ttft_ms:
+            if self.ttft_ms / 1000 > timeout:  # behave like an HTTP client read timeout
+                await asyncio.sleep(timeout)
+                raise ProviderError(self.name, "read timeout", upstream_status=504)
             await asyncio.sleep(self.ttft_ms / 1000)
 
         cid, created = new_completion_id(), now()

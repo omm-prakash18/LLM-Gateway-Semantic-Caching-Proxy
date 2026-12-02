@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import time
 import uuid
 from typing import Annotated
 
@@ -9,6 +10,7 @@ from fastapi.responses import StreamingResponse
 
 from gateway.auth.keys import extract_api_key
 from gateway.auth.tenants import ANONYMOUS, Tenant
+from gateway.errors import InvalidRequestError
 from gateway.schemas import ChatCompletionRequest
 from gateway.streaming.sse import sse_stream
 
@@ -39,6 +41,20 @@ def request_id_for(request: Request) -> str:
     return rid
 
 
+def deadline_for(request: Request, max_timeout_s: float) -> float | None:
+    """x-request-timeout (seconds) -> absolute monotonic deadline for the whole request."""
+    raw = request.headers.get("x-request-timeout")
+    if raw is None:
+        return None
+    try:
+        seconds = float(raw)
+    except ValueError:
+        raise InvalidRequestError("x-request-timeout must be a number of seconds") from None
+    if not 0 < seconds <= 3600:
+        raise InvalidRequestError("x-request-timeout must be between 0 and 3600 seconds")
+    return time.monotonic() + min(seconds, max_timeout_s)
+
+
 def wants_cache_bypass(request: Request) -> bool:
     """Clients opt out per request with Cache-Control: no-store / no-cache, or x-gateway-cache: off."""
     cc = request.headers.get("cache-control", "").lower()
@@ -55,16 +71,19 @@ async def chat_completions(
     service = state.service
     bypass = wants_cache_bypass(request)
     rid = request_id_for(request)
+    deadline = deadline_for(request, state.settings.upstream_timeout_s)
 
     if not body.stream:
-        response, result = await service.complete(body, tenant, bypass_cache=bypass, request_id=rid)
+        response, result = await service.complete(
+            body, tenant, bypass_cache=bypass, request_id=rid, deadline=deadline
+        )
         return Response(
             response.model_dump_json(exclude_none=True),
             media_type="application/json",
             headers=result.headers(tenant),
         )
 
-    result = await service.stream(body, tenant, bypass_cache=bypass, request_id=rid)
+    result = await service.stream(body, tenant, bypass_cache=bypass, request_id=rid, deadline=deadline)
     return StreamingResponse(
         sse_stream(
             result.first,
