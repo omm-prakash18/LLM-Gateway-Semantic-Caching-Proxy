@@ -15,6 +15,7 @@ from gateway.providers.anthropic import AnthropicAdapter
 from gateway.providers.base import ProviderAdapter, Target, build_http_client
 from gateway.providers.mock import MockAdapter
 from gateway.providers.openai_compat import OpenAICompatibleAdapter
+from gateway.providers.vllm_pool import VLLMPoolAdapter
 
 
 class ProviderRegistry:
@@ -69,11 +70,19 @@ class ProviderRegistry:
                 default_max_tokens=s.anthropic_default_max_tokens,
             )
         if s.vllm_base_url:
-            adapters["vllm"] = OpenAICompatibleAdapter(
-                "vllm", client(s.vllm_base_url),
-                api_key=s.vllm_api_key.get_secret_value() if s.vllm_api_key else None,
-                models=s.vllm_models,
-            )
+            urls = [u.strip() for u in s.vllm_base_url.split(",") if u.strip()]
+            key = s.vllm_api_key.get_secret_value() if s.vllm_api_key else None
+            if len(urls) == 1:
+                adapters["vllm"] = OpenAICompatibleAdapter(
+                    "vllm", client(urls[0]), api_key=key, models=s.vllm_models
+                )
+            else:
+                adapters["vllm"] = VLLMPoolAdapter(
+                    [OpenAICompatibleAdapter("vllm", client(u), api_key=key) for u in urls],
+                    urls,
+                    models=s.vllm_models,
+                    completion_estimate=s.completion_tokens_estimate,
+                )
         if s.enable_mock_provider:
             adapters["mock"] = MockAdapter(
                 ttft_ms=s.mock_ttft_ms, token_delay_ms=s.mock_token_delay_ms

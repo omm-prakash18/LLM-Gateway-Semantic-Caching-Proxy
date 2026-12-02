@@ -29,6 +29,7 @@ from gateway.cache.vector_store import InMemoryVectorStore, RedisVectorStore, Ve
 from gateway.config import Settings, get_settings
 from gateway.errors import GatewayError
 from gateway.providers.registry import ProviderRegistry
+from gateway.providers.vllm_pool import VLLMPoolAdapter
 from gateway.ratelimit.limiter import FailoverRateLimiter, LocalRateLimiter, RateLimiter, RedisRateLimiter
 from gateway.resilience.circuit_breaker import BreakerConfig, BreakerRegistry
 from gateway.resilience.fallback import ResilienceConfig, ResilientCaller
@@ -272,6 +273,9 @@ def create_app(
         if isinstance(state.config_store, PostgresConfigStore):
             await state.config_store.start()
         await init_cache(state.cache)
+        vllm = state.registry.adapters.get("vllm")
+        if isinstance(vllm, VLLMPoolAdapter) and settings.vllm_metrics_poll_s > 0:
+            vllm.start_polling(settings.vllm_metrics_poll_s)
         if state.breaker_sync:
             state.breaker_sync.start()
         yield

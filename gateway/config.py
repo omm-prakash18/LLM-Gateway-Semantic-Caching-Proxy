@@ -22,7 +22,10 @@ class Settings(BaseSettings):
     anthropic_models: list[str] = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]
     anthropic_default_max_tokens: int = 16000
 
-    vllm_base_url: str | None = None  # e.g. http://vllm-8b:8000/v1
+    # One URL, or several comma-separated replicas (load balanced with prefix affinity), e.g.
+    # http://vllm-0:8000/v1,http://vllm-1:8000/v1
+    vllm_base_url: str | None = None
+    vllm_metrics_poll_s: float = 0.0  # >0: poll each replica's /metrics for queue length
     vllm_api_key: SecretStr | None = None
     vllm_models: list[str] = []
 
