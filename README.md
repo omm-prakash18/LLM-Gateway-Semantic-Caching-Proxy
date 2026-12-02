@@ -4,6 +4,7 @@ An enterprise gateway that sits between application microservices and LLM provid
 (OpenAI, Anthropic, self-hosted vLLM). It reduces redundant LLM spend, hides provider rate limits and
 outages, and routes each query to the cheapest model that can answer it well.
 
+**Live console:** [llm-gateway-console.vercel.app](https://llm-gateway-console.vercel.app) (UI preview on Vercel; it shows "Gateway unreachable" until a public gateway is connected, see [frontend/DEPLOY.md](frontend/DEPLOY.md))
 **Read the full design:** [ARCHITECTURE.md](ARCHITECTURE.md)
 **Backend split into 5 buildable parts:** [docs/BACKEND_PARTS.md](docs/BACKEND_PARTS.md)
 
