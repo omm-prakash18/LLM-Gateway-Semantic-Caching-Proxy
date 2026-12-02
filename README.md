@@ -135,6 +135,21 @@ Request headers:
 | `x-request-timeout: <seconds>` | deadline for the whole request; past it the gateway returns 504 |
 | `traceparent` | W3C trace context: the gateway's spans join your trace |
 
+### Web UI and dry runs
+
+The gateway serves the Switchyard page at `http://localhost:8080/ui/` (`/` redirects there; turn it
+off with `GW_UI_ENABLED=false`). Its live router panel calls `POST /v1/explain`, which takes a
+chat-completions body and returns the cache lookup, routing decision and target chain **without
+calling a model**. Nothing is cached and no tokens are charged, but the call counts against the
+tenant's requests per minute. The panel's "Send for real" button makes a normal chat call, so a
+repeat of the same prompt then shows as a cache hit.
+
+```bash
+curl localhost:8080/v1/explain -H "authorization: Bearer sk-gw-dev-demo" \
+  -H "content-type: application/json" \
+  -d '{"model":"auto","messages":[{"role":"user","content":"hi"}]}'
+```
+
 ### Control plane (admin API)
 
 With `GW_DATABASE_URL` set, tenants, API keys and routing come from Postgres and are managed through

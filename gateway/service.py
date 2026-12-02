@@ -87,6 +87,68 @@ class StreamResult:
         return h
 
 
+@dataclass
+class Explanation:
+    """What a chat request would do, worked out without calling a provider (POST /v1/explain).
+
+    It runs the same rate-limit, PII, cache-lookup and routing stages as a real request, but stores
+    nothing in the cache and charges no tokens (the request still counts against the RPM limit).
+    """
+
+    model: str
+    rate_limit: Decision
+    cache: CacheLookup | None
+    threshold: float | None
+    route: RouteDecision | None
+    chain: list[Target]
+    routing: dict | None
+    pii: str | None = None
+
+    def gateway_headers(self) -> dict[str, str]:
+        """The x-gateway-* headers a real request would carry (target = first in the chain)."""
+        h: dict[str, str] = {}
+        if self.cache is not None:
+            h["x-gateway-cache"] = self.cache.header()
+            if self.cache.similarity is not None:
+                h["x-gateway-cache-similarity"] = f"{self.cache.similarity:.4f}"
+        if self.route is not None:
+            h["x-gateway-route"] = self.route.header()
+        if self.chain:  # empty on a cache hit: no provider would be called
+            h["x-gateway-target"] = str(self.chain[0])
+        if self.pii:
+            h["x-gateway-pii"] = self.pii
+        return h
+
+    def to_body(self) -> dict:
+        cache = None
+        if self.cache is not None:
+            cache = {
+                "status": self.cache.status,
+                "layer": self.cache.layer,
+                "reason": self.cache.reason,
+                "similarity": self.cache.similarity,
+                "threshold": self.threshold,
+                "lookup_ms": round(self.cache.elapsed_ms, 3),
+            }
+        route = None
+        if self.route is not None:
+            route = {
+                "tier": self.route.tier,
+                "score": self.route.score,
+                "source": self.route.source,
+                "reasons": self.route.reasons,
+            }
+        return {
+            "object": "gateway.explanation",
+            "model": self.model,
+            "cache": cache,
+            "route": route,
+            "chain": [str(t) for t in self.chain],
+            "routing": self.routing,
+            "headers": self.gateway_headers(),
+        }
+
+
 class ChatService:
     def __init__(
         self,
@@ -225,8 +287,45 @@ class ChatService:
             collector.add(chunk)
         return collector.to_response(), result
 
+    async def explain(
+        self, req: ChatCompletionRequest, tenant: Tenant, *, bypass_cache: bool = False
+    ) -> Explanation:
+        """Dry run of ``stream``: the cache and router decisions, without calling a provider."""
+        decision, est_tokens = await self._admit(req, tenant)
+        try:
+            req, pii_header, keep_out_of_cache = self._apply_pii_policy(req, tenant, record=False)
+            lookup: CacheLookup | None = None
+            if self.cache is not None:
+                lookup = (
+                    CacheLookup("skip", "pii")
+                    if keep_out_of_cache
+                    else await self.cache.lookup(tenant, req, bypass=bypass_cache)
+                )
+            route: RouteDecision | None = None
+            chain: list[Target] = []
+            if lookup is None or not lookup.hit:
+                if is_routed(req.model):
+                    if self.router is None:
+                        raise InvalidRequestError("model routing ('auto') is disabled on this gateway")
+                    route = await self.router.route(tenant, req, lookup.embedding if lookup else None)
+                    chain = route.chain
+                else:
+                    chain = self.chain_for(req)
+        finally:
+            self._spawn(self.limiter.reconcile(tenant, est_tokens, 0))  # a dry run uses no tokens
+        return Explanation(
+            model=req.model,
+            rate_limit=decision,
+            cache=lookup,
+            threshold=self.cache.threshold(tenant) if self.cache is not None else None,
+            route=route,
+            chain=chain,
+            routing=self.router.describe() if self.router is not None else None,
+            pii=pii_header,
+        )
+
     def _apply_pii_policy(
-        self, req: ChatCompletionRequest, tenant: Tenant
+        self, req: ChatCompletionRequest, tenant: Tenant, *, record: bool = True
     ) -> tuple[ChatCompletionRequest, str | None, bool]:
         """Returns (request to use, x-gateway-pii header, keep out of cache)."""
         mode = tenant.pii_mode or self.settings.pii_mode
@@ -240,7 +339,7 @@ class ChatService:
             action = "not_cached"
         if not kinds:
             return req, None, False
-        if self.telemetry is not None:
+        if record and self.telemetry is not None:
             for kind, n in kinds.items():
                 self.telemetry.metrics.pii.labels(kind, action).inc(n)
         header = f"{action}:" + ",".join(f"{k}={n}" for k, n in sorted(kinds.items()))
