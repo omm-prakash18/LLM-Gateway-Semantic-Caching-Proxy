@@ -94,9 +94,12 @@ class SemanticCache:
         self.vectors = vectors
         self.embedder = embedder
         self.cfg = config or CacheConfig()
+        self.threshold_overrides: dict[str, float] = {}
 
     def threshold(self, tenant: Tenant) -> float:
-        return tenant.cache_threshold or self.cfg.similarity_threshold
+        """Configured threshold, raised per tenant by spot-checks that found wrong cached answers."""
+        base = tenant.cache_threshold or self.cfg.similarity_threshold
+        return max(base, self.threshold_overrides.get(tenant.id, 0.0))
 
     async def lookup(
         self, tenant: Tenant, req: ChatCompletionRequest, *, bypass: bool = False

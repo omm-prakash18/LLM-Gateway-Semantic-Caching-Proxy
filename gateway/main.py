@@ -25,6 +25,7 @@ from gateway.cache.embeddings import BatchingEmbedder, Embedder, HashingEmbedder
 from gateway.cache.exact import ExactCache
 from gateway.cache.keys import CachePolicy
 from gateway.cache.semantic_cache import CacheConfig, SemanticCache
+from gateway.cache.shadow import ShadowConfig, ShadowEvaluator
 from gateway.cache.vector_store import InMemoryVectorStore, RedisVectorStore, VectorStore
 from gateway.config import Settings, get_settings
 from gateway.errors import GatewayError
@@ -35,7 +36,7 @@ from gateway.resilience.circuit_breaker import BreakerConfig, BreakerRegistry
 from gateway.resilience.fallback import ResilienceConfig, ResilientCaller
 from gateway.resilience.retry import RetryBudget
 from gateway.resilience.sync import BreakerSync
-from gateway.router.router import RoutingConfig, SemanticRouter, load_models
+from gateway.router.router import RoutingConfig, SemanticRouter, load_candidate, load_models
 from gateway.service import ChatService
 from gateway.telemetry.metrics import Metrics
 from gateway.telemetry.pricing import PriceBook
@@ -133,6 +134,7 @@ def build_router(
         return None
     config = RoutingConfig.from_dict(config_store.routing())
     full, features = load_models(settings.router_model_dir, settings.embedder_id)
+    candidate = load_candidate(settings.router_model_dir, settings.embedder_id)
     return SemanticRouter(
         registry,
         config,
@@ -141,6 +143,8 @@ def build_router(
         embedder=cache.embedder if cache is not None else None,
         embedder_id=settings.embedder_id,
         embed_timeout_s=settings.cache_embed_timeout_ms / 1000,
+        candidate=candidate,
+        canary_percent=settings.router_canary_percent,
     )
 
 
@@ -227,6 +231,30 @@ def build_state(
         settings, registry, config_store, limiter, caller, cache, router, telemetry, tracer
     )
     authenticator = Authenticator(config_store, ttl_s=settings.auth_cache_ttl_s)
+
+    if router is not None and router.candidate is not None:
+        router.on_canary = lambda stable, cand: metrics.router_canary.labels(stable, cand).inc()
+
+    if cache is not None and cache.embedder is not None and settings.cache_shadow_rate > 0:
+        def on_spot_check(tenant_id: str, agree: bool, similarity: float) -> None:
+            label = metrics.tenant_label(tenant_id)
+            metrics.cache_spot_checks.labels(label, "agree" if agree else "disagree").inc()
+            override = cache.threshold_overrides.get(tenant_id)
+            if override is not None:
+                metrics.cache_threshold.labels(label).set(override)
+
+        service.shadow = ShadowEvaluator(
+            cache,
+            service.shadow_fetch,
+            cache.embedder.inner,
+            ShadowConfig(
+                sample_rate=settings.cache_shadow_rate,
+                agreement=settings.cache_shadow_agreement,
+                max_false_rate=settings.cache_shadow_max_false_rate,
+                min_samples=settings.cache_shadow_min_samples,
+            ),
+            on_result=on_spot_check,
+        )
 
     if isinstance(config_store, PostgresConfigStore):
         store = config_store

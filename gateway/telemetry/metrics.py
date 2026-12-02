@@ -71,6 +71,18 @@ class Metrics:
         self.ratelimited = Counter(
             "ratelimit_rejections_total", "429s from rate limiting", ["tenant"], registry=r
         )
+        self.cache_spot_checks = Counter(
+            "cache_spot_checks_total", "Semantic hits re-checked against the model", ["tenant", "result"],
+            registry=r,
+        )
+        self.cache_threshold = Gauge(
+            "cache_similarity_threshold", "Effective similarity threshold (raised by spot-checks)",
+            ["tenant"], registry=r,
+        )
+        self.router_canary = Counter(
+            "router_canary_decisions_total", "Stable vs candidate router tier on the same request",
+            ["stable_tier", "candidate_tier"], registry=r,
+        )
         # Read at scrape time from the usage sink (see main.build_state).
         self.usage_dropped = Gauge(
             "usage_events_dropped", "Usage events dropped because Redis was unavailable", registry=r

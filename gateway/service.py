@@ -28,6 +28,7 @@ from opentelemetry.trace import Status, StatusCode
 from gateway.auth.tenants import ConfigStore, Tenant
 from gateway.cache.replay import aiter_chunks, response_to_chunks
 from gateway.cache.semantic_cache import CacheLookup, SemanticCache
+from gateway.cache.shadow import ShadowEvaluator
 from gateway.config import Settings
 from gateway.errors import GatewayError, InvalidRequestError, ModelNotFoundError
 from gateway.providers.base import Target
@@ -94,6 +95,7 @@ class ChatService:
         router: SemanticRouter | None = None,
         telemetry: Telemetry | None = None,
         tracer: trace.Tracer | None = None,
+        shadow: ShadowEvaluator | None = None,
     ) -> None:
         self.settings = settings
         self.registry = registry
@@ -104,6 +106,7 @@ class ChatService:
         self.router = router
         self.telemetry = telemetry
         self.tracer = tracer or trace.NoOpTracer()
+        self.shadow = shadow
         self._background: set[asyncio.Task[Any]] = set()
 
     # -- public API -----------------------------------------------------------------------------
@@ -147,6 +150,8 @@ class ChatService:
             if ctx.lookup.hit and ctx.lookup.response is not None:
                 self._spawn(self.limiter.reconcile(tenant, est_tokens, 0))  # served for free
                 self._spawn(self.cache.promote(tenant, ctx.lookup))
+                if self.shadow is not None and self.shadow.wants(ctx.lookup):
+                    self._spawn(self.shadow.check(tenant, req, ctx.lookup))
                 chunks = response_to_chunks(ctx.lookup.response)
                 ctx.first_ready = time.perf_counter()
                 rest = self._finish_after(aiter_chunks(chunks[1:]), ctx)
@@ -210,6 +215,23 @@ class ChatService:
         async for chunk in result.rest:
             collector.add(chunk)
         return collector.to_response(), result
+
+    async def shadow_fetch(
+        self, tenant: Tenant, req: ChatCompletionRequest, lookup: CacheLookup
+    ) -> ChatCompletionResponse:
+        """Fresh answer for a cache spot-check: same routing, batch priority, no tenant quota."""
+        fresh = req.model_copy(update={"stream": False})
+        if is_routed(req.model) and self.router is not None:
+            chain = (await self.router.route(tenant, fresh, lookup.embedding)).chain
+        else:
+            chain = self.chain_for(fresh)
+        call = await self.caller.stream(chain, fresh, priority="batch")
+        collector = StreamCollector()
+        if call.first is not None:
+            collector.add(call.first)
+        async for chunk in call.rest:
+            collector.add(chunk)
+        return collector.to_response()
 
     def chain_for(self, req: ChatCompletionRequest) -> list[Target]:
         primary = self.registry.resolve(req.model)

@@ -96,6 +96,13 @@ class Settings(BaseSettings):
     # "auto": Redis Stack vector index if available, else process memory
     vector_store: Literal["auto", "redis", "memory", "off"] = "auto"
 
+    # Spot-checks: re-ask a sample of semantic hits to the real model; raise a tenant's
+    # threshold when too many cached answers disagree with the fresh ones.
+    cache_shadow_rate: float = 0.01
+    cache_shadow_agreement: float = 0.85
+    cache_shadow_max_false_rate: float = 0.05
+    cache_shadow_min_samples: int = 20
+
     # --- embeddings ------------------------------------------------------------------------
     # "hashing": built-in, dependency-free, lexical only (dev/tests).
     # "openai": any OpenAI-compatible /v1/embeddings server (TEI, bundled server, vLLM, OpenAI).
@@ -123,6 +130,7 @@ class Settings(BaseSettings):
     # --- semantic router -------------------------------------------------------------------
     router_enabled: bool = True
     router_model_dir: str = "gateway/router/models"
+    router_canary_percent: float = 0.0  # share of traffic routed by router-candidate--*.npz
 
     @property
     def embedder_id(self) -> str:

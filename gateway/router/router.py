@@ -19,8 +19,10 @@ frontier models, never silently downgraded to a weaker model.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -89,6 +91,8 @@ class SemanticRouter:
         embedder: BatchingEmbedder | None = None,
         embedder_id: str | None = None,
         embed_timeout_s: float = 0.010,
+        candidate: LogisticModel | None = None,
+        canary_percent: float = 0.0,
     ) -> None:
         self.registry = registry
         self.cfg = config
@@ -103,24 +107,46 @@ class SemanticRouter:
                 model.version, model.embedder, embedder_id,
             )
             self.model = None
+        # A candidate model is scored on every request (shadow); ``canary_percent`` of traffic is
+        # routed by it. Promote it by renaming its file to the full model once metrics look good.
+        self.candidate = candidate if candidate is not None and candidate.embedder == embedder_id else None
+        self.canary_percent = canary_percent
+        self.on_canary: Callable[[str, str], None] | None = None
 
     # -- scoring ------------------------------------------------------------------------------
     async def score(
         self, req: ChatCompletionRequest, embedding: np.ndarray | None
     ) -> tuple[float, str]:
         feats = extract_features(req)
-        if self.model is not None:
-            if embedding is None and self.embedder is not None:
-                text = normalize(content_text(req.messages[-1].content))
-                try:
-                    embedding = await asyncio.wait_for(self.embedder.embed_one(text), self.embed_timeout_s)
-                except Exception:
-                    embedding = None
-            if embedding is not None:
-                return self.model.score(np.concatenate([embedding, feats])), "model"
+        needs_embedding = self.model is not None or self.candidate is not None
+        if needs_embedding and embedding is None and self.embedder is not None:
+            text = normalize(content_text(req.messages[-1].content))
+            try:
+                embedding = await asyncio.wait_for(self.embedder.embed_one(text), self.embed_timeout_s)
+            except Exception:
+                embedding = None
+        stable = self._stable_score(feats, embedding)
+        if self.candidate is not None and embedding is not None:
+            candidate_score = self.candidate.score(np.concatenate([embedding, feats]))
+            if self.on_canary is not None:
+                self.on_canary(self.tier_for(stable[0]), self.tier_for(candidate_score))
+            if self._in_canary(req):
+                return candidate_score, "canary"
+        return stable
+
+    def _stable_score(self, feats: np.ndarray, embedding: np.ndarray | None) -> tuple[float, str]:
+        if self.model is not None and embedding is not None:
+            return self.model.score(np.concatenate([embedding, feats])), "model"
         if self.features_model is not None:
             return self.features_model.score(feats), "features_model"
         return heuristic_score(feats), "heuristic"
+
+    def _in_canary(self, req: ChatCompletionRequest) -> bool:
+        """Deterministic per prompt, so the same question always gets the same model."""
+        if self.canary_percent <= 0:
+            return False
+        digest = hashlib.blake2b(content_text(req.messages[-1].content).encode(), digest_size=4).digest()
+        return int.from_bytes(digest, "big") % 10_000 < self.canary_percent * 100
 
     def update_config(self, raw: dict) -> None:
         """Hot-swap tiers/thresholds after a control-plane change (no restart)."""
@@ -181,6 +207,17 @@ def model_slug(embedder_id: str) -> str:
 
 def full_model_path(directory: str | Path, embedder_id: str) -> Path:
     return Path(directory) / f"router-full--{model_slug(embedder_id)}.npz"
+
+
+def candidate_model_path(directory: str | Path, embedder_id: str) -> Path:
+    return Path(directory) / f"router-candidate--{model_slug(embedder_id)}.npz"
+
+
+def load_candidate(directory: str | Path, embedder_id: str | None) -> LogisticModel | None:
+    if embedder_id is None:
+        return None
+    path = candidate_model_path(directory, embedder_id)
+    return LogisticModel.load(path) if path.exists() else None
 
 
 def load_models(

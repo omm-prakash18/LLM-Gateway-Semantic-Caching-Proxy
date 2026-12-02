@@ -25,7 +25,7 @@ from gateway.cache.embeddings import Embedder, HashingEmbedder, OpenAICompatible
 from gateway.cache.keys import normalize
 from gateway.router.classifier import LogisticModel, train_logistic
 from gateway.router.features import extract_features
-from gateway.router.router import full_model_path, model_slug
+from gateway.router.router import candidate_model_path, full_model_path, model_slug
 from gateway.schemas import ChatCompletionRequest
 from workers.router_training.dataset import Example, load_jsonl, split_by_group, synthetic_examples
 
@@ -70,6 +70,8 @@ async def main() -> None:
     ap.add_argument("--embedding-url", help="OpenAI-compatible embeddings URL (default: hashing)")
     ap.add_argument("--embedding-model", default="BAAI/bge-small-en-v1.5")
     ap.add_argument("--dim", type=int, default=384)
+    ap.add_argument("--candidate", action="store_true",
+                    help="write a canary candidate (router-candidate--<embedder>.npz), not the live model")
     ap.add_argument("--complex-weight", type=float, default=1.5,
                     help=">1 makes misrouting complex prompts to the small tier costlier")
     args = ap.parse_args()
@@ -106,8 +108,16 @@ async def main() -> None:
         "full_model": evaluate(full, np.hstack([e_test, f_test]), y_test),
         "features_model": evaluate(feats, f_test, y_test),
     }
-    write_outputs(Path(args.out), full, feats, metrics)
+    if args.candidate:
+        write_candidate(Path(args.out), full, embedder_id)
+    else:
+        write_outputs(Path(args.out), full, feats, metrics)
     print(json.dumps(metrics, indent=2))
+
+
+def write_candidate(out: Path, full: LogisticModel, embedder_id: str) -> None:
+    out.mkdir(parents=True, exist_ok=True)
+    full.save(candidate_model_path(out, embedder_id))
 
 
 def write_outputs(out: Path, full: LogisticModel, feats: LogisticModel, metrics: dict) -> None:
