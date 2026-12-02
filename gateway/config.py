@@ -49,12 +49,20 @@ class Settings(BaseSettings):
 
     # --- redis -----------------------------------------------------------------------------
     redis_url: str | None = "redis://localhost:6379/0"
-    redis_socket_timeout_s: float = 0.1
-    redis_connect_timeout_s: float = 0.2
+    # Too tight a timeout misreads a busy gateway (slow event loop) as a Redis outage and flips
+    # tenants to local limits; refused connections still fail over immediately.
+    redis_socket_timeout_s: float = 0.5
+    redis_connect_timeout_s: float = 1.0  # refused connections still fail immediately
     # Each request does several Redis ops; size the pool for peak concurrency. When it's
     # exhausted, requests wait up to redis_pool_wait_s for a free connection instead of failing.
     redis_max_connections: int = 512
     redis_pool_wait_s: float = 0.05
+    # Cache data (exact entries + HNSW vectors) can live on a separate Redis ("Redis B" in
+    # ARCHITECTURE.md) so heavy vector searches never slow down rate-limit calls. When unset,
+    # the main Redis is used, still through a separate connection pool. The cache tolerates
+    # slower replies: its latency budget is enforced per call, not by the socket timeout.
+    redis_cache_url: str | None = None
+    redis_cache_socket_timeout_s: float = 1.0
 
     # --- rate limiting ---------------------------------------------------------------------
     # Used only when Redis is down: each pod then enforces limit / gateway_pods locally.

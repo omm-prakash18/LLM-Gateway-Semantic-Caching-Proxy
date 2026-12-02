@@ -153,8 +153,14 @@ class LocalRateLimiter:
 
 
 class FailoverRateLimiter:
-    """Redis first; on Redis errors switch to local buckets for ``degraded_for_s`` seconds before
-    trying Redis again (so a dead Redis doesn't add a connect timeout to every request)."""
+    """Redis first. A failed Redis call falls back to local buckets for that request; after
+    ``failures_to_degrade`` consecutive failures the limiter stays on local buckets for
+    ``degraded_for_s`` seconds (so a dead Redis doesn't add a timeout to every request).
+
+    Requiring several consecutive failures matters: under heavy load a single slow reply is
+    common, and treating it as an outage would switch every tenant to per-pod limits for
+    seconds at a time, which breaks the shared-limit guarantee exactly when it matters.
+    """
 
     def __init__(
         self,
@@ -162,19 +168,25 @@ class FailoverRateLimiter:
         fallback: LocalRateLimiter,
         *,
         degraded_for_s: float = 5.0,
+        failures_to_degrade: int = 3,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.primary = primary
         self.fallback = fallback
         self.degraded_for_s = degraded_for_s
+        self.failures_to_degrade = failures_to_degrade
         self.clock = clock
         self._degraded_until = 0.0
+        self._failures = 0
 
     @property
     def degraded(self) -> bool:
         return self.clock() < self._degraded_until
 
     def _trip(self, exc: Exception) -> None:
+        self._failures += 1
+        if self._failures < self.failures_to_degrade:
+            return
         if not self.degraded:
             log.warning("rate limiter: Redis unavailable (%s); using local buckets", exc)
         self._degraded_until = self.clock() + self.degraded_for_s
@@ -182,7 +194,9 @@ class FailoverRateLimiter:
     async def acquire(self, tenant: Tenant, est_tokens: int) -> Decision:
         if not self.degraded:
             try:
-                return await self.primary.acquire(tenant, est_tokens)
+                decision = await self.primary.acquire(tenant, est_tokens)
+                self._failures = 0
+                return decision
             except (RedisError, OSError) as exc:
                 self._trip(exc)
         return await self.fallback.acquire(tenant, est_tokens)
@@ -190,7 +204,9 @@ class FailoverRateLimiter:
     async def reconcile(self, tenant: Tenant, est_tokens: int, actual_tokens: int) -> None:
         if not self.degraded:
             try:
-                return await self.primary.reconcile(tenant, est_tokens, actual_tokens)
+                await self.primary.reconcile(tenant, est_tokens, actual_tokens)
+                self._failures = 0
+                return
             except (RedisError, OSError) as exc:
                 self._trip(exc)
         await self.fallback.reconcile(tenant, est_tokens, actual_tokens)

@@ -9,6 +9,17 @@ services:
       interval: 5s
       retries: 10
 
+  redis-cache:
+    # "Redis B": exact-match entries + the HNSW vector index. Kept apart from the main Redis
+    # ("Redis A": rate limits, breaker sync, usage stream) so heavy vector searches can never
+    # slow down rate-limit calls. In production this is its own memory-sized cluster.
+    image: redis/redis-stack-server:7.4.0-v1
+    ports: ["6380:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      retries: 10
+
   postgres:
     # Control plane (tenants, keys, policies) and usage accounting. Never on the request path.
     image: postgres:17-alpine
@@ -46,6 +57,7 @@ services:
         required: false
     environment:
       GW_REDIS_URL: redis://redis:6379/0
+      GW_REDIS_CACHE_URL: redis://redis-cache:6379/0
       GW_ENABLE_MOCK_PROVIDER: "true"
       GW_EMBEDDING_BACKEND: openai
       GW_EMBEDDING_BASE_URL: http://embeddings:8081/v1
@@ -53,6 +65,8 @@ services:
       GW_DATABASE_URL: postgresql://gateway:gateway@postgres:5432/gateway
     depends_on:
       redis:
+        condition: service_healthy
+      redis-cache:
         condition: service_healthy
       embeddings:
         condition: service_started
@@ -69,6 +83,7 @@ services:
     environment:
       CP_DATABASE_URL: postgresql://gateway:gateway@postgres:5432/gateway
       CP_REDIS_URL: redis://redis:6379/0
+      CP_REDIS_CACHE_URL: redis://redis-cache:6379/0
       CP_ADMIN_TOKEN: dev-admin-token
     ports: ["8090:8090"]
     healthcheck:

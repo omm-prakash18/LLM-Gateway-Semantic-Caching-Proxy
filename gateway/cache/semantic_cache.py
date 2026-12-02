@@ -28,6 +28,28 @@ from gateway.schemas import ChatCompletionRequest, ChatCompletionResponse
 log = logging.getLogger(__name__)
 
 
+async def within_deadline(coro, timeout_s: float):
+    """Wait at most ``timeout_s`` for a Redis call, WITHOUT cancelling it on timeout.
+
+    Cancelling a command mid-flight forces redis-py to drop that connection (a late reply would
+    corrupt the next command), so under load every slow search turned into a full reconnect
+    (DNS + TCP + handshake), which made Redis slower still. Instead the request stops waiting
+    and treats it as a miss, while the command finishes in the background and its connection
+    goes back to the pool.
+    """
+    task = asyncio.ensure_future(coro)
+    try:
+        return await asyncio.wait_for(asyncio.shield(task), timeout_s)
+    except TimeoutError:
+        task.add_done_callback(_consume_result)
+        raise
+
+
+def _consume_result(task: asyncio.Future) -> None:
+    if not task.cancelled():
+        task.exception()  # mark any late error as retrieved (no "never retrieved" warning)
+
+
 @dataclass(frozen=True)
 class CacheConfig:
     similarity_threshold: float = 0.94
@@ -114,7 +136,7 @@ class SemanticCache:
             return CacheLookup("miss", "embed_error", key=key)
 
         try:
-            hit = await asyncio.wait_for(
+            hit = await within_deadline(
                 self.vectors.search(tenant.id, key.namespace, vec), self.cfg.search_timeout_s
             )
         except TimeoutError:

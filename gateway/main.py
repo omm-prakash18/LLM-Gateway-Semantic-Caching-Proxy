@@ -56,6 +56,7 @@ class GatewayState:
     breaker_sync: BreakerSync | None = None
     cache: SemanticCache | None = None
     router: SemanticRouter | None = None
+    cache_redis: Redis | None = None
     telemetry: Telemetry | None = None
 
 
@@ -148,7 +149,8 @@ def build_state(
 ) -> GatewayState:
     registry = registry or ProviderRegistry.from_settings(settings)
 
-    if redis is None and settings.redis_url:
+    built_redis = redis is None and bool(settings.redis_url)  # injected clients (tests) are reused
+    if built_redis:
         redis = Redis(
             connection_pool=BlockingConnectionPool.from_url(
                 settings.redis_url,
@@ -195,7 +197,18 @@ def build_state(
         ),
         timeout_s=settings.upstream_timeout_s,
     )
-    cache = build_cache(settings, redis)
+    cache_redis = redis
+    if built_redis:
+        cache_redis = Redis(
+            connection_pool=BlockingConnectionPool.from_url(
+                settings.redis_cache_url or settings.redis_url,
+                max_connections=settings.redis_max_connections,
+                timeout=settings.redis_pool_wait_s,
+                socket_timeout=settings.redis_cache_socket_timeout_s,
+                socket_connect_timeout=settings.redis_connect_timeout_s,
+            )
+        )
+    cache = build_cache(settings, cache_redis)
     router = build_router(settings, registry, config_store, cache)
     metrics = Metrics(max_tenants=settings.metrics_max_tenants)
     metrics.watch_breakers(breakers.snapshot)
@@ -229,6 +242,7 @@ def build_state(
         breakers=breakers,
         service=service,
         redis=redis,
+        cache_redis=cache_redis if cache_redis is not redis else None,
         breaker_sync=BreakerSync(redis, breakers) if redis is not None else None,
         cache=cache,
         router=router,
@@ -266,6 +280,8 @@ def create_app(
             await state.config_store.stop()
             if state.config_store.redis is not None:
                 await state.config_store.redis.aclose()
+        if state.cache_redis is not None:
+            await state.cache_redis.aclose()
         if state.redis is not None:
             await state.redis.aclose()
 

@@ -149,10 +149,40 @@ not a benchmark.
 | Config change (new key, revoked key) visible on the gateway | < 1 s (tested) |
 | Zipf workload, `model=auto` (`loadtest/run.py`) | 82–94 % cache hits, 87–96 % lower cost than all-frontier |
 
-**Not measured here:** absolute throughput. On this machine even a bare FastAPI app tops out at
-~200 RPS with a Python client, so the client is the bottleneck. Use `loadtest/k6.js` on Linux hardware
-to verify the 2,500 RPS target. The cost savings depend entirely on the workload's repetition and
-on how well the router is trained. The bundled router model is trained on synthetic data.
+The cost savings depend entirely on the workload's repetition and on how well the router is
+trained. The bundled router model is trained on synthetic data.
+
+### Throughput (k6, inside Docker on the same laptop)
+
+Measured with `loadtest/k6_capacity.js` running in a container on the Docker network (8-core /
+12-thread laptop, 8 GB Docker VM, mock upstreams with no model latency). Each gateway pod is one
+Python process (one CPU core).
+
+| Scenario | Result |
+|---|---|
+| 1 pod, cache hits only, saturated | 616–640 RPS, 0 errors, pod at 100 % CPU |
+| 1 pod, cache misses, cache bypassed | 581 RPS |
+| 1 pod, new prompts with the cache on (embed + vector search + cache write) | 250–376 RPS |
+| 3 pods, cache hits only | 1,363 RPS |
+| 5 pods, cache hits only | 1,339 RPS (the laptop runs out of CPU at 3 pods) |
+| 3 pods, mixed (60 % repeats), saturated | 550–770 RPS |
+| 3 pods, cache hits at a steady 700 RPS (about 50 % CPU) | overhead p50 0.7–1.3 ms, p99 10–31 ms |
+
+**2,500 RPS was not reached on this hardware.** One pod serves about 600 requests/sec of cached
+traffic and about 300–550 of mixed traffic, so 2,500 RPS needs roughly 5–8 pods on dedicated cores,
+which matches the sizing in ARCHITECTURE.md (6–8 pods × 2 vCPU). Confirming it needs a cluster or a
+larger machine: run `k6 run -e URLS=... -e KEY=... loadtest/k6_capacity.js` against 6+ pods.
+
+Load testing found and fixed three problems:
+
+- **Cancelled vector searches forced Redis reconnects.** A timed-out search was cancelled
+  mid-command, so redis-py dropped the connection (about 1 reconnect per 5 requests under
+  load). Searches now finish in the background after the deadline: 8× fewer reconnects.
+- **Busy Redis was mistaken for an outage.** Heavy vector searches and rate-limit calls shared
+  one Redis, and one slow reply switched a pod to local rate limits for 5 s. The cache now has its
+  own Redis (`GW_REDIS_CACHE_URL`), and the fallback needs 3 consecutive failures.
+- **Timeouts were too tight for a loaded gateway.** A saturated event loop couldn't read replies
+  within 100 ms; hot-path timeouts are now 0.5 s (read) and 1 s (connect).
 
 ## Running everything
 

@@ -102,9 +102,31 @@ async def test_failover_uses_local_buckets_when_redis_is_down(clock):
     limiter = FailoverRateLimiter(broken, LocalRateLimiter(clock=clock), degraded_for_s=5, clock=mono)
 
     first = await limiter.acquire(TENANT, 1)
-    assert first.allowed and first.source == "local"
-    await limiter.acquire(TENANT, 1)
-    assert broken.calls == 1  # degraded: Redis isn't retried on every request
+    assert first.allowed and first.source == "local"  # a failed call still gets an answer
+    for _ in range(4):
+        await limiter.acquire(TENANT, 1)
+    assert broken.calls == 3  # degraded after 3 consecutive failures; Redis then skipped
     mono.advance(6)
     await limiter.acquire(TENANT, 1)
-    assert broken.calls == 2  # after the degraded window, Redis is tried again
+    assert broken.calls == 4  # after the degraded window, Redis is tried again
+
+
+class FlakyRedisLimiter(RedisRateLimiter):
+    """Fails once, then works: a single slow reply under load."""
+
+    def __init__(self, inner):
+        self.inner, self.calls = inner, 0
+
+    async def acquire(self, tenant, est_tokens):
+        self.calls += 1
+        if self.calls == 1:
+            raise RedisConnectionError("Timeout reading from redis")
+        return await self.inner.acquire(tenant, est_tokens)
+
+
+async def test_single_transient_failure_does_not_switch_to_local_limits(clock):
+    flaky = FlakyRedisLimiter(RedisRateLimiter(fakeredis.FakeAsyncRedis(), clock=clock))
+    limiter = FailoverRateLimiter(flaky, LocalRateLimiter(clock=clock))
+    await limiter.acquire(TENANT, 1)
+    second = await limiter.acquire(TENANT, 1)
+    assert not limiter.degraded and second.source == "redis"

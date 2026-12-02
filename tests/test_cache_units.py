@@ -157,8 +157,36 @@ class DownRedis:
 async def test_exact_cache_survives_redis_outage():
     redis = DownRedis()
     clock = FakeClock()
-    cache = ExactCache(redis, l1_size=1, clock=clock)  # tiny L1 so L2 is exercised
+    cache = ExactCache(redis, l1_size=1, failures_to_degrade=1, clock=clock)  # tiny L1 -> L2 used
     await cache.set("t", "k1", b"v1", ttl_s=60)
     await cache.set("t", "k2", b"v2", ttl_s=60)  # evicts k1 from L1
     assert await cache.get("t", "k1") == (b"v1", "l2")  # served from the in-memory L2 fallback
     assert redis.calls == 1  # degraded: Redis is not retried on every call
+
+
+# ----------------------------------------------------------------------------- deadlines
+
+
+async def test_slow_search_times_out_without_being_cancelled():
+    """Cancelling a Redis command mid-flight forces a reconnect; the deadline must not cancel."""
+    from gateway.cache.semantic_cache import within_deadline
+
+    finished = asyncio.Event()
+
+    async def slow_search():
+        await asyncio.sleep(0.05)
+        finished.set()
+        return "late result"
+
+    with pytest.raises(TimeoutError):
+        await within_deadline(slow_search(), 0.001)
+    await asyncio.wait_for(finished.wait(), 1)  # the command ran to completion in the background
+
+
+async def test_fast_search_returns_its_result():
+    from gateway.cache.semantic_cache import within_deadline
+
+    async def fast():
+        return 42
+
+    assert await within_deadline(fast(), 1) == 42

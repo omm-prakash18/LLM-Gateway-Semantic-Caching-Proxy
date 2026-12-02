@@ -4,7 +4,8 @@ Needs: the compose stack (gateway :8080, admin :8090, Redis, Postgres, metering)
 gateway "gw2" on :8082 whose vLLM provider points at a host that doesn't exist:
 
   docker run -d --name gw2 --network deploy_default -p 8082:8080 \
-    -e GW_REDIS_URL=redis://redis:6379/0 -e GW_DATABASE_URL=postgresql://gateway:gateway@postgres:5432/gateway \
+    -e GW_REDIS_URL=redis://redis:6379/0 -e GW_REDIS_CACHE_URL=redis://redis-cache:6379/0 \
+    -e GW_DATABASE_URL=postgresql://gateway:gateway@postgres:5432/gateway \
     -e GW_VLLM_BASE_URL=http://vllm-down:8000/v1 -e 'GW_VLLM_MODELS=["llama-8b"]' deploy-gateway
 
 Run:  uv run python scripts/e2e_check.py
@@ -71,7 +72,8 @@ def wait_key(base, key, status=200, timeout=3.0) -> float:
 
 def main() -> int:
     run = uuid.uuid4().hex[:6]
-    r_local = redis.Redis.from_url("redis://localhost:6379/0")
+    r_local = redis.Redis.from_url("redis://localhost:6379/0")  # Redis A: limits, pub/sub
+    r_cache = redis.Redis.from_url("redis://localhost:6380/0")  # Redis B: cache + vectors
 
     # ------------------------------------------------------------------ A. gateway core
     print("\nA. Gateway core (Part 1)")
@@ -163,7 +165,7 @@ def main() -> int:
           f"miss {ms1:.0f} ms -> hit {ms2:.0f} ms, lookup {r2.headers.get('x-gateway-cache-lookup-ms')} ms")
     r3, _ = chat(GW2, key, q)
     check("E", "cache shared across pods (gw2 hits gw1's answer via Redis L2)", r3.headers["x-gateway-cache"] == "hit-exact")
-    docs = int(r_local.ft("idx:semcache").info()["num_docs"])
+    docs = int(r_cache.ft("idx:semcache").info()["num_docs"])
     check("E", "Redis HNSW vector index populated", docs > 0, f"{docs} vectors")
     r, _ = chat(GW1, key, q, nocache=True)
     check("E", "Cache-Control: no-store bypasses", r.headers["x-gateway-cache"] == "bypass")
@@ -188,8 +190,10 @@ def main() -> int:
             codes.append(r.status_code)
             lat.append(ms)
         check("G", "requests keep succeeding with Redis paused", codes == [200] * 8, str(codes))
-        check("G", "only the first request pays the Redis timeout", max(lat[1:]) < 100,
-              f"first {lat[0]:.0f} ms, then max {max(lat[1:]):.0f} ms")
+        # Up to 3 consecutive failures are needed before switching to local fallbacks, so a
+        # single slow reply under load isn't mistaken for an outage.
+        check("G", "after <= 3 slow requests the gateway switches to local fallbacks", max(lat[3:]) < 100,
+              f"first 3: {', '.join(f'{x:.0f}' for x in lat[:3])} ms, then max {max(lat[3:]):.0f} ms")
     finally:
         subprocess.run(["docker", "unpause", "deploy-redis-1"], check=True, capture_output=True)
 

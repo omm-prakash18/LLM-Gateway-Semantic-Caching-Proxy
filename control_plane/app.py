@@ -81,6 +81,8 @@ def create_admin_app(
 ) -> FastAPI:
     dsn = dsn or os.getenv("CP_DATABASE_URL") or os.getenv("GW_DATABASE_URL")
     redis_url = redis_url or os.getenv("CP_REDIS_URL") or os.getenv("GW_REDIS_URL")
+    # Cache entries may live on a separate Redis ("Redis B"); purges must go there.
+    cache_redis_url = os.getenv("CP_REDIS_CACHE_URL") or os.getenv("GW_REDIS_CACHE_URL")
     token = admin_token or os.getenv("CP_ADMIN_TOKEN")
     if not token:
         raise RuntimeError("CP_ADMIN_TOKEN must be set (the admin API is never left open)")
@@ -90,10 +92,13 @@ def create_admin_app(
         owns_pool, owns_redis = pool is None, redis is None
         app.state.pool = pool or await create_pool(dsn or "")
         app.state.redis = redis or (Redis.from_url(redis_url) if redis_url else None)
+        app.state.cache_redis = Redis.from_url(cache_redis_url) if cache_redis_url else app.state.redis
         await migrate(app.state.pool)
         yield
         if owns_pool:
             await app.state.pool.close()
+        if app.state.cache_redis is not None and app.state.cache_redis is not app.state.redis:
+            await app.state.cache_redis.aclose()
         if owns_redis and app.state.redis is not None:
             await app.state.redis.aclose()
 
@@ -203,7 +208,7 @@ def create_admin_app(
     # ------------------------------------------------------------------ cache
     @app.post("/admin/tenants/{tenant_id}/cache/purge")
     async def purge_cache(tenant_id: str, request: Request, _: Admin) -> dict:
-        r: Redis | None = request.app.state.redis
+        r: Redis | None = request.app.state.cache_redis
         if r is None:
             raise HTTPException(503, "Redis is not configured")
         deleted = 0

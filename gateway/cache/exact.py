@@ -26,6 +26,7 @@ class ExactCache:
         l1_ttl_s: float = 60.0,
         prefix: str = "ex:",
         degraded_for_s: float = 5.0,
+        failures_to_degrade: int = 3,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.redis = redis
@@ -33,6 +34,8 @@ class ExactCache:
         self.l1_ttl_s = l1_ttl_s
         self.prefix = prefix
         self.degraded_for_s = degraded_for_s
+        self.failures_to_degrade = failures_to_degrade
+        self._failures = 0
         self.clock = clock
         self._l1: OrderedDict[str, tuple[float, bytes]] = OrderedDict()
         # L2 fallback when there is no Redis, or while Redis is unreachable.
@@ -45,6 +48,10 @@ class ExactCache:
         return self.redis
 
     def _degrade(self, exc: Exception) -> None:
+        """Count a failure; only consecutive failures switch the cache to process memory."""
+        self._failures += 1
+        if self._failures < self.failures_to_degrade:
+            return
         if self.clock() >= self._degraded_until:
             log.warning("exact cache: Redis unavailable (%s); using process memory", exc)
         self._degraded_until = self.clock() + self.degraded_for_s
@@ -72,12 +79,15 @@ class ExactCache:
             return value, "l1"
         value = None
         redis = self._redis()
+        served_by_redis = False
         if redis is not None:
             try:
                 value = await redis.get(full)
+                served_by_redis = True
+                self._failures = 0
             except (RedisError, OSError) as exc:
                 self._degrade(exc)
-        if redis is None or self.clock() < self._degraded_until:
+        if not served_by_redis:
             entry = self._mem_l2.get(full)
             value = entry[1] if entry and entry[0] > self.clock() else None
         if value is None:
@@ -92,6 +102,7 @@ class ExactCache:
         if redis is not None:
             try:
                 await redis.set(full, value, ex=ttl_s)
+                self._failures = 0
                 return
             except (RedisError, OSError) as exc:
                 self._degrade(exc)
