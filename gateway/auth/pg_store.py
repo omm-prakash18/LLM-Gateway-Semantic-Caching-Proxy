@@ -37,6 +37,7 @@ def tenant_from_row(row: asyncpg.Record) -> Tenant:
         cache_enabled=row["cache_enabled"],
         cache_threshold=row["cache_threshold"],
         min_tier=row["min_tier"],
+        pii_mode=row["pii_mode"],
         limits=RateLimitPolicy(
             rpm=row["rpm"], tpm=row["tpm"],
             burst_requests=row["burst_requests"], burst_tokens=row["burst_tokens"],

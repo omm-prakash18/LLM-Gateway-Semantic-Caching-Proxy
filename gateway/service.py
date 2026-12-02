@@ -31,6 +31,7 @@ from gateway.cache.semantic_cache import CacheLookup, SemanticCache
 from gateway.cache.shadow import ShadowEvaluator
 from gateway.config import Settings
 from gateway.errors import GatewayError, InvalidRequestError, ModelNotFoundError
+from gateway.privacy.pii import redact_request, scan_request
 from gateway.providers.base import Target
 from gateway.providers.registry import ProviderRegistry
 from gateway.ratelimit.limiter import Decision, RateLimiter, RateLimitExceeded
@@ -60,6 +61,7 @@ class StreamResult:
     request_id: str | None = None
     overhead_ms: float | None = None
     trace_id: str | None = None
+    pii: str | None = None
 
     def headers(self, tenant: Tenant) -> dict[str, str]:
         h = self.rate_limit.headers(tenant) if self.rate_limit else {}
@@ -67,6 +69,8 @@ class StreamResult:
             h["x-request-id"] = self.request_id
         if self.trace_id is not None:
             h["x-trace-id"] = self.trace_id
+        if self.pii:
+            h["x-gateway-pii"] = self.pii
         if self.overhead_ms is not None:
             h["x-gateway-overhead-ms"] = f"{self.overhead_ms:.2f}"
         if self.target:
@@ -141,7 +145,12 @@ class ChatService:
             self._finish(ctx, None, str(exc.status_code))
             raise
 
-        if self.cache is not None:
+        req, pii_header, keep_out_of_cache = self._apply_pii_policy(req, tenant)
+        ctx.req = req
+
+        if self.cache is not None and keep_out_of_cache:
+            ctx.lookup = CacheLookup("skip", "pii")
+        elif self.cache is not None:
             with self.tracer.start_as_current_span("cache.lookup", context=parent) as span:
                 ctx.lookup = await self.cache.lookup(tenant, req, bypass=bypass_cache)
                 span.set_attribute("cache.status", ctx.lookup.header())
@@ -157,7 +166,7 @@ class ChatService:
                 rest = self._finish_after(aiter_chunks(chunks[1:]), ctx)
                 return StreamResult(
                     chunks[0], rest, None, decision, [], ctx.lookup, None, ctx.request_id,
-                    ctx.overhead_s * 1000, trace_id_hex(ctx.span),
+                    ctx.overhead_s * 1000, trace_id_hex(ctx.span), pii_header,
                 )
 
         try:
@@ -192,7 +201,7 @@ class ChatService:
         rest = self._settle(call.first, call.rest, tenant, est_tokens, ctx)
         return StreamResult(
             call.first, rest, call.target, decision, call.attempts, ctx.lookup, ctx.route, ctx.request_id,
-            ctx.overhead_s * 1000, trace_id_hex(ctx.span),
+            ctx.overhead_s * 1000, trace_id_hex(ctx.span), pii_header,
         )
 
     async def complete(
@@ -215,6 +224,28 @@ class ChatService:
         async for chunk in result.rest:
             collector.add(chunk)
         return collector.to_response(), result
+
+    def _apply_pii_policy(
+        self, req: ChatCompletionRequest, tenant: Tenant
+    ) -> tuple[ChatCompletionRequest, str | None, bool]:
+        """Returns (request to use, x-gateway-pii header, keep out of cache)."""
+        mode = tenant.pii_mode or self.settings.pii_mode
+        if mode == "off":
+            return req, None, False
+        if mode == "redact":
+            req, kinds = redact_request(req)
+            action = "redacted"
+        else:
+            kinds = scan_request(req)
+            action = "not_cached"
+        if not kinds:
+            return req, None, False
+        if self.telemetry is not None:
+            for kind, n in kinds.items():
+                self.telemetry.metrics.pii.labels(kind, action).inc(n)
+        header = f"{action}:" + ",".join(f"{k}={n}" for k, n in sorted(kinds.items()))
+        # Redacted requests hold no PII any more, so they may be cached normally.
+        return req, header, mode == "no_cache"
 
     async def shadow_fetch(
         self, tenant: Tenant, req: ChatCompletionRequest, lookup: CacheLookup

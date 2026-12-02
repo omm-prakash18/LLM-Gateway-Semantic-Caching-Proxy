@@ -103,6 +103,11 @@ class Settings(BaseSettings):
     cache_shadow_max_false_rate: float = 0.05
     cache_shadow_min_samples: int = 20
 
+    # PII: "no_cache" keeps requests containing PII out of the cache and embeddings;
+    # "redact" replaces PII with placeholders before anything leaves the gateway. Per-tenant
+    # override: Tenant.pii_mode.
+    pii_mode: Literal["off", "no_cache", "redact"] = "no_cache"
+
     # --- embeddings ------------------------------------------------------------------------
     # "hashing": built-in, dependency-free, lexical only (dev/tests).
     # "openai": any OpenAI-compatible /v1/embeddings server (TEI, bundled server, vLLM, OpenAI).

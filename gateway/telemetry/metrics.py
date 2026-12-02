@@ -83,6 +83,10 @@ class Metrics:
             "router_canary_decisions_total", "Stable vs candidate router tier on the same request",
             ["stable_tier", "candidate_tier"], registry=r,
         )
+        self.pii = Counter(
+            "pii_detections_total", "PII found in requests (values are never logged)", ["kind", "action"],
+            registry=r,
+        )
         # Read at scrape time from the usage sink (see main.build_state).
         self.usage_dropped = Gauge(
             "usage_events_dropped", "Usage events dropped because Redis was unavailable", registry=r

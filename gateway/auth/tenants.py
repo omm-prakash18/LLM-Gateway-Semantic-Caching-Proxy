@@ -47,6 +47,7 @@ class Tenant:
     cache_enabled: bool = True
     cache_threshold: float | None = None  # per-tenant override of the similarity threshold
     min_tier: Literal["small", "medium", "frontier"] | None = None  # router never goes below this
+    pii_mode: Literal["off", "no_cache", "redact"] | None = None  # None = gateway default
 
 
 ANONYMOUS = Tenant(
@@ -106,6 +107,7 @@ class StaticConfigStore:
                 cache_enabled=t.get("cache_enabled", True),
                 cache_threshold=t.get("cache_threshold"),
                 min_tier=t.get("min_tier"),
+                pii_mode=t.get("pii_mode"),
                 limits=RateLimitPolicy(
                     rpm=t.get("rpm", 600),
                     tpm=t.get("tpm", 1_000_000),

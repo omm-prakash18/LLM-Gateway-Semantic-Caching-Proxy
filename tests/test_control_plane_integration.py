@@ -107,7 +107,7 @@ async def wait_for_status(gw, key: str, expected: int, timeout: float = 2.0) -> 
 
 
 async def test_migrations_are_idempotent(pool):
-    assert await migrate(pool) == ["001_init"]
+    assert await migrate(pool) == ["001_init", "002_pii_mode"]
     assert await migrate(pool) == []
 
 

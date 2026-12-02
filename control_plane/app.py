@@ -27,6 +27,7 @@ from gateway.auth.pg_store import CHANNEL
 from gateway.auth.tenants import hash_api_key
 
 Tier = Literal["small", "medium", "frontier"]
+PiiMode = Literal["off", "no_cache", "redact"]
 
 
 class TenantIn(BaseModel):
@@ -41,6 +42,7 @@ class TenantIn(BaseModel):
     cache_enabled: bool = True
     cache_threshold: float | None = Field(None, ge=0, le=1)
     min_tier: Tier | None = None
+    pii_mode: PiiMode | None = None
 
 
 class TenantPatch(BaseModel):
@@ -54,6 +56,7 @@ class TenantPatch(BaseModel):
     cache_enabled: bool | None = None
     cache_threshold: float | None = Field(None, ge=0, le=1)
     min_tier: Tier | None = None
+    pii_mode: PiiMode | None = None
 
 
 TENANT_FIELDS = list(TenantIn.model_fields)
