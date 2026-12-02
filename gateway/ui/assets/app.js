@@ -80,6 +80,8 @@
     };
     let inflight = null;
     let timer = 0;
+    let needsKey = false; // the gateway said 401 and no key has been typed since: stop calling it
+    el.summary = $("#gw-summary");
 
     el.key.value = keyStore.get();
 
@@ -198,6 +200,24 @@
           : "";
 
       renderHeaders(headers, res);
+
+      // One sentence first, so the meters and headers read as detail.
+      let sentence;
+      if (hit) {
+        sentence = "Answered from the cache " +
+          (cache.layer === "exact" ? "(the same prompt was asked before)" : "(a prompt with the same meaning was asked before)") +
+          ". No model would be called and it costs no tokens.";
+      } else if (route) {
+        const target = (data.chain && data.chain[0]) || "the first model in that tier";
+        const why = route.reasons && route.reasons.length ? ", moved up because of the " + route.reasons.map((r) => REASONS[r] || r).join(" and ") : "";
+        sentence = (typeof route.score === "number" ? "Complexity " + route.score.toFixed(2) + ": " : "") +
+          "goes to the " + route.tier + " tier" + why + ", answered by " + target + ".";
+      } else if (data.chain && data.chain.length) {
+        sentence = "Sent straight to " + data.chain[0] + ".";
+      }
+      el.summary.hidden = !sentence;
+      el.summary.textContent = sentence || "";
+      el.summary.classList.toggle("is-hit", hit);
     }
 
     async function explain() {
@@ -205,6 +225,10 @@
       const text = el.prompt.value.trim();
       if (!text) {
         setStatus("Type a prompt to see where it goes.");
+        return;
+      }
+      if (needsKey && !el.key.value.trim()) {
+        setStatus("Add a gateway key to use the live router.", true);
         return;
       }
       if (inflight) inflight.abort();
@@ -221,9 +245,12 @@
           // request header, which the gateway reads as "bypass the cache" (POSTs aren't cached anyway).
         });
         if (!res.ok) {
+          needsKey = res.status === 401;
+          el.summary.hidden = true;
           setStatus(await errorMessage(res), true);
           return;
         }
+        needsKey = false;
         el.key.classList.remove("needs-key");
         render(await res.json(), res);
         const ms = Math.round(performance.now() - started);
@@ -279,6 +306,12 @@
     }
 
     el.prompt.addEventListener("input", schedule);
+    el.prompt.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+        e.preventDefault();
+        form.requestSubmit ? form.requestSubmit() : send(e);
+      }
+    });
     el.key.addEventListener("input", () => {
       keyStore.set(el.key.value.trim());
       schedule();
@@ -655,6 +688,53 @@
     }
   }
 
+  // ------------------------------------------------------------------ nav: show where you are
+
+  function initScrollSpy() {
+    const links = $$(".nav-links a[href^='#']");
+    const sections = links.map((a) => $(a.getAttribute("href"))).filter(Boolean);
+    if (!sections.length || !("IntersectionObserver" in window)) return;
+    const visible = new Map();
+    const update = () => {
+      let best = null;
+      sections.forEach((s) => { if (visible.get(s) && (!best || visible.get(s) > visible.get(best))) best = s; });
+      links.forEach((a) => {
+        const on = best !== null && a.getAttribute("href") === "#" + best.id;
+        a.classList.toggle("is-current", on);
+        if (on) a.setAttribute("aria-current", "location");
+        else a.removeAttribute("aria-current");
+      });
+    };
+    const io = new IntersectionObserver((entries) => {
+      entries.forEach((e) => visible.set(e.target, e.isIntersecting ? e.intersectionRatio : 0));
+      update();
+    }, { threshold: [0, 0.15, 0.3, 0.5, 0.75], rootMargin: "-64px 0px -35% 0px" });
+    sections.forEach((s) => io.observe(s));
+  }
+
+  // ------------------------------------------------------------------ copy the quickstart commands
+
+  function initCopy() {
+    const button = $("#gw-copy-terminal");
+    const pre = $("#gw-terminal");
+    if (!button || !pre) return;
+    button.addEventListener("click", async () => {
+      // Only the command lines (drop comments and the "$ " prompts) so it pastes straight into a shell.
+      const commands = pre.textContent
+        .split("\n")
+        .filter((line) => line.trim() && !line.trim().startsWith("#"))
+        .map((line) => line.replace(/^\$ /, ""))
+        .join("\n");
+      try {
+        await navigator.clipboard.writeText(commands);
+        button.textContent = "Copied ✓";
+      } catch (_) {
+        button.textContent = "Copy blocked: select the text";
+      }
+      setTimeout(() => { button.textContent = "Copy commands"; }, 1800);
+    });
+  }
+
   // ------------------------------------------------------------------ card tilt
 
   function initTilt() {
@@ -697,6 +777,8 @@
     initRouter();
     initTilt();
     initStepsFlow();
+    initScrollSpy();
+    initCopy();
     let scene = null;
     if (canAfford3D()) {
       try { scene = initScene(); } catch (err) { console.warn("3D hero disabled:", err); }

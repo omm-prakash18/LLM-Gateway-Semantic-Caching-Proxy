@@ -150,6 +150,12 @@ curl localhost:8080/v1/explain -H "authorization: Bearer sk-gw-dev-demo" \
   -d '{"model":"auto","messages":[{"role":"user","content":"hi"}]}'
 ```
 
+### Google sign-in for the console
+
+The web console and admin API can sit behind Google sign-in (oauth2-proxy, PKCE, server-side
+sessions in Redis), letting through only the emails you list. API clients are unaffected. Setup and
+the production checklist: [deploy/sso/README.md](deploy/sso/README.md).
+
 ### Control plane (admin API)
 
 With `GW_DATABASE_URL` set, tenants, API keys and routing come from Postgres and are managed through

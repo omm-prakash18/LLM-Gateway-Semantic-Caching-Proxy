@@ -25,10 +25,16 @@ static_resources:
                         # Admin API (tenants, keys, usage). It also checks its own bearer token.
                         - match: {prefix: "/admin/"}
                           route: {cluster: admin, timeout: 30s}
+                        # /metrics is NOT public: it carries per-tenant labels. Prometheus scrapes
+                        # each gateway pod directly inside the network (deploy/prometheus).
+                        - match: {prefix: "/metrics"}
+                          direct_response:
+                            status: 404
+                            body: {inline_string: "{\"detail\":\"Not Found\"}"}
                         # The gateway: the API, plus the Switchyard page it serves at /ui/.
                         # Everything else goes to the web console.
                         - match:
-                            safe_regex: {regex: "^/(?:v1/|ui(?:/|$)|healthz|readyz|metrics).*"}
+                            safe_regex: {regex: "^/(?:v1/|ui(?:/|$)|healthz|readyz).*"}
                           route:
                             cluster: gateway
                             timeout: 0s

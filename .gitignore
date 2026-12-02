@@ -30,3 +30,6 @@ Thumbs.db
 node_modules/
 frontend/dist/
 *.tsbuildinfo
+
+# SSO: who may sign in (personal data, never committed)
+deploy/sso/allowed-emails.txt

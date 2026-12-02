@@ -96,7 +96,8 @@
       <form class="router-input" id="gw-form" autocomplete="off">
         <div class="field">
           <label class="field-label" for="gw-prompt">Prompt</label>
-          <textarea id="gw-prompt" class="prompt" rows="5" maxlength="4000" placeholder="Ask anything…">What is your refund policy?</textarea>
+          <textarea id="gw-prompt" class="prompt" rows="5" maxlength="4000" placeholder="Ask anything…" aria-describedby="gw-prompt-help">What is your refund policy?</textarea>
+          <p class="field-hint" id="gw-prompt-help">Explains as you type. <kbd>Ctrl</kbd> + <kbd>Enter</kbd> sends it for real.</p>
         </div>
         <div class="field">
           <p class="field-label" id="gw-examples-label">Examples</p>
@@ -120,6 +121,7 @@
 
       <div class="router-output">
         <p class="router-status" id="gw-status" role="status" aria-live="polite">Connecting to the gateway…</p>
+        <p class="router-summary" id="gw-summary" hidden></p>
 
         <div class="stage-row">
           <div class="stage-head">
@@ -256,8 +258,8 @@
       <p class="section-lede">Requires Python 3.12+ and uv. The built-in mock provider needs no API keys, and any OpenAI SDK works once its base URL points at the gateway.</p>
     </div>
     <div class="terminal" data-speed="-0.05">
-      <div class="terminal-bar"><span>Terminal</span><span class="mono">backend/</span></div>
-<pre class="terminal-body"><span class="t-comment"># install and start the gateway</span>
+      <div class="terminal-bar"><span>Terminal <span class="mono">backend/</span></span><button type="button" class="copy-btn" id="gw-copy-terminal">Copy commands</button></div>
+<pre class="terminal-body" id="gw-terminal"><span class="t-comment"># install and start the gateway</span>
 <span class="t-prompt">$</span> uv sync
 <span class="t-prompt">$</span> uv run uvicorn gateway.main:app --port 8080
 

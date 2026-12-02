@@ -209,13 +209,13 @@ export class AdminClient {
 
   tenants = () => this.call<Tenant[]>("GET", "/tenants");
   createTenant = (t: Partial<Tenant> & { id: string }) => this.call<Tenant>("POST", "/tenants", t);
-  updateTenant = (id: string, patch: Partial<Tenant>) => this.call<Tenant>("PATCH", `/tenants/${id}`, patch);
-  keys = (tenantId: string) => this.call<ApiKeyInfo[]>("GET", `/tenants/${tenantId}/keys`);
+  updateTenant = (id: string, patch: Partial<Tenant>) => this.call<Tenant>("PATCH", `/tenants/${encodeURIComponent(id)}`, patch);
+  keys = (tenantId: string) => this.call<ApiKeyInfo[]>("GET", `/tenants/${encodeURIComponent(tenantId)}/keys`);
   createKey = (tenantId: string) =>
-    this.call<{ id: string; key: string; prefix: string }>("POST", `/tenants/${tenantId}/keys`);
-  revokeKey = (keyId: string) => this.call<{ revoked: string }>("DELETE", `/keys/${keyId}`);
+    this.call<{ id: string; key: string; prefix: string }>("POST", `/tenants/${encodeURIComponent(tenantId)}/keys`);
+  revokeKey = (keyId: string) => this.call<{ revoked: string }>("DELETE", `/keys/${encodeURIComponent(keyId)}`);
   purgeCache = (tenantId: string) =>
-    this.call<{ deleted_keys: number }>("POST", `/tenants/${tenantId}/cache/purge`);
+    this.call<{ deleted_keys: number }>("POST", `/tenants/${encodeURIComponent(tenantId)}/cache/purge`);
   usage = (tenantId: string | null, hours: number) =>
     this.call<UsageReport>(
       "GET",

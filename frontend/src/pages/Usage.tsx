@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { AdminClient, type Tenant, type UsageReport } from "../api";
-import { AdminTokenBar, fmtUsd } from "../ui";
+import { AdminTokenBar, Hint, fmtUsd } from "../ui";
 
 const WINDOWS = [1, 24, 168];
 
@@ -60,11 +60,16 @@ export default function Usage({ adminToken, onAdminToken }: { adminToken: string
         {report && (
           <>
             <div className="tiles">
-              <Tile label="Requests" value={report.requests.toLocaleString()} />
-              <Tile label="Cache hit rate" value={`${(report.cache_hit_rate * 100).toFixed(1)}%`} />
-              <Tile label="Actual cost" value={fmtUsd(report.cost_usd)} />
-              <Tile label="All-frontier cost" value={fmtUsd(report.counterfactual_cost_usd)} />
-              <Tile label="Saved" value={`${report.savings_pct.toFixed(1)}%`} emphasis />
+              <Tile label="Requests" value={report.requests.toLocaleString()}
+                    hint="Every request the gateway answered in this window, including errors and cache hits." />
+              <Tile label="Cache hit rate" value={`${(report.cache_hit_rate * 100).toFixed(1)}%`}
+                    hint="Share of requests answered from the cache, with no model call and no token cost." />
+              <Tile label="Actual cost" value={fmtUsd(report.cost_usd)}
+                    hint="What the traffic cost at each model's list price, after caching and routing." />
+              <Tile label="All-frontier cost" value={fmtUsd(report.counterfactual_cost_usd)}
+                    hint="What the same traffic would have cost if every request went to the frontier model with no cache." />
+              <Tile label="Saved" value={`${report.savings_pct.toFixed(1)}%`} emphasis
+                    hint="1 − actual ÷ all-frontier. The architecture target is at least 40%." />
             </div>
 
             <table className="table">
@@ -103,10 +108,10 @@ export default function Usage({ adminToken, onAdminToken }: { adminToken: string
   );
 }
 
-function Tile({ label, value, emphasis }: { label: string; value: string; emphasis?: boolean }) {
+function Tile({ label, value, emphasis, hint }: { label: string; value: string; emphasis?: boolean; hint?: string }) {
   return (
     <div className={emphasis ? "tile emphasis" : "tile"}>
-      <span className="tile-label">{label}</span>
+      <span className="tile-label">{label}{hint && <Hint>{hint}</Hint>}</span>
       <span className="tile-value">{value}</span>
     </div>
   );

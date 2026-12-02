@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { chat, listModels, type ChatResult, type ModelInfo } from "../api";
-import { Chip, FormSection, cacheTone, fmtMs } from "../ui";
+import { Chip, CopyButton, FormSection, Hint, cacheTone, fmtMs } from "../ui";
 
 interface Run {
   id: number;
@@ -40,18 +40,18 @@ export default function Playground({ apiKey, onApiKey }: { apiKey: string; onApi
   const patch = (id: number, p: Partial<Run>) =>
     setRuns((rs) => rs.map((r) => (r.id === id ? { ...r, ...p } : r)));
 
-  async function send(times = 1) {
+  async function send(times = 1, text = prompt, useModel = model, skipCache = bypassCache) {
     for (let i = 0; i < times; i++) {
       const id = nextId.current++;
-      setRuns((rs) => [{ id, prompt, model, text: "", pending: true }, ...rs]);
+      setRuns((rs) => [{ id, prompt: text, model: useModel, text: "", pending: true }, ...rs]);
       try {
         const result = await chat({
           apiKey,
-          model,
-          prompt,
+          model: useModel,
+          prompt: text,
           system: system || undefined,
           stream,
-          bypassCache,
+          bypassCache: skipCache,
           timeoutS: timeoutS ? Number(timeoutS) : undefined,
           onText: (text) => patch(id, { text }),
         });
@@ -61,6 +61,16 @@ export default function Playground({ apiKey, onApiKey }: { apiKey: string; onApi
       }
     }
   }
+
+  /** One step of the guided tour: load a preset prompt, route with "auto", send it. Steps that show
+   *  routing skip the cache, so they demonstrate the router even if the prompt was asked before. */
+  const tour = (p: string, skipCache: boolean) => {
+    setPrompt(p);
+    setModel("auto");
+    send(1, p, "auto", skipCache);
+  };
+  const canSend = Boolean(prompt.trim() && apiKey);
+  const busy = runs.some((r) => r.pending);
 
   const routed = models.filter((m) => m.owned_by === "gateway-router");
   const direct = models.filter((m) => m.owned_by !== "gateway-router");
@@ -136,15 +146,23 @@ export default function Playground({ apiKey, onApiKey }: { apiKey: string; onApi
 
         <label className="field">
           <span>Prompt</span>
-          <textarea id="prompt" rows={5} value={prompt} onChange={(e) => setPrompt(e.target.value)} />
+          <textarea id="prompt" rows={5} value={prompt} onChange={(e) => setPrompt(e.target.value)}
+                    aria-describedby="prompt-help"
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && canSend) {
+                        e.preventDefault();
+                        send(1);
+                      }
+                    }} />
+          <small id="prompt-help">Press <kbd>Ctrl</kbd> + <kbd>Enter</kbd> to send.</small>
         </label>
         </FormSection>
 
         <div className="actions actions-bar">
-          <button type="button" className="primary" disabled={!prompt.trim() || !apiKey} onClick={() => send(1)}>
-            Send
+          <button type="button" className="primary" disabled={!canSend} onClick={() => send(1)}>
+            {busy ? "Sending…" : "Send"}
           </button>
-          <button type="button" disabled={!prompt.trim() || !apiKey} onClick={() => send(2)}
+          <button type="button" disabled={!canSend} onClick={() => send(2)}
                   title="Sends the same prompt twice: the second answer should come from the cache">
             Send twice
           </button>
@@ -152,6 +170,7 @@ export default function Playground({ apiKey, onApiKey }: { apiKey: string; onApi
             <button type="button" className="ghost" onClick={() => setRuns([])}>Clear</button>
           )}
         </div>
+        {!apiKey && <p className="warn-text small">Add an API key in step 1 to send requests.</p>}
       </section>
 
       <section className="runs" aria-label="Responses">
@@ -166,12 +185,35 @@ export default function Playground({ apiKey, onApiKey }: { apiKey: string; onApi
             </div>
             <h3>No requests yet</h3>
             <p>
-              Send a prompt to see how the gateway handles it: whether it came from the cache, which tier
-              and model answered, how long the gateway itself took, and the trace in Jaeger. Try{" "}
-              <b>Send twice</b> to watch the second answer come back from the cache.
+              Start with the guided tour below: each step sends a real request through the gateway, and its
+              result card shows whether the answer came from the cache, which tier answered, and how long the
+              gateway itself took.
             </p>
           </div>
         )}
+        <div className="panel tour-panel" aria-label="Guided tour">
+          <p className="tour-title">Guided tour</p>
+          <ol className="tour">
+              <li>
+                <button type="button" className="tour-step" disabled={!apiKey} onClick={() => tour(PRESETS[0].prompt, true)}>
+                  <span className="tour-num">1</span>
+                  <span><b>Ask a simple question</b><small>Skips the cache to show routing: the small, cheap tier.</small></span>
+                </button>
+              </li>
+              <li>
+                <button type="button" className="tour-step" disabled={!apiKey} onClick={() => tour(PRESETS[0].prompt, false)}>
+                  <span className="tour-num">2</span>
+                  <span><b>Ask it again</b><small>Answered from the cache. No model call.</small></span>
+                </button>
+              </li>
+              <li>
+                <button type="button" className="tour-step" disabled={!apiKey} onClick={() => tour(PRESETS[2].prompt, true)}>
+                  <span className="tour-num">3</span>
+                  <span><b>Try a complex task</b><small>Skips the cache: scored as hard, sent to the frontier tier.</small></span>
+                </button>
+              </li>
+          </ol>
+        </div>
         {runs.map((run) => (
           <RunCard key={run.id} run={run} />
         ))}
@@ -187,11 +229,46 @@ function RunCard({ run }: { run: Run }) {
   const source = m?.route?.match(/src=(\w+)/)?.[1];
   const status = m?.status;
   return (
+    <RunBody run={run} m={m} tier={tier} score={score} source={source} status={status} />
+  );
+}
+
+/** One sentence that says what happened, so the chips and numbers below read as detail. */
+function summarize(run: Run, m: ChatResult["meta"] | undefined, tier?: string): string {
+  if (run.pending) return "Waiting for the gateway…";
+  if (!m) return run.error ? "The request failed before the gateway answered." : "";
+  if (m.status === 429) return "Rate limited: this key has used its requests or tokens for the minute.";
+  if (m.status === 401) return "The gateway rejected the API key.";
+  if (m.status >= 400) return `The gateway answered ${m.status}${run.error ? `: ${run.error}` : "."}`;
+  const took = m.overheadMs !== undefined ? ` The gateway added ${fmtMs(m.overheadMs)}.` : "";
+  if (m.cache?.startsWith("hit")) return `Answered from the cache, so no model was called.${took}`;
+  if (tier) return `Routed to the ${tier} tier and answered by ${m.target ?? "a model"}.${took}`;
+  return `Answered by ${m.target ?? "the requested model"}.${took}`;
+}
+
+function curlFor(run: Run): string {
+  const body = JSON.stringify({ model: run.model, messages: [{ role: "user", content: run.prompt }] });
+  return [
+    `curl ${window.location.origin}/v1/chat/completions \\`,
+    `  -H "authorization: Bearer $GATEWAY_KEY" \\`,
+    `  -H "content-type: application/json" \\`,
+    `  -d '${body.replace(/'/g, "'\\''")}'`,
+  ].join("\n");
+}
+
+function RunBody({ run, m, tier, score, source, status }: {
+  run: Run; m: ChatResult["meta"] | undefined; tier?: string; score?: string; source?: string; status?: number;
+}) {
+  return (
     <article className={`panel run ${run.error ? "has-error" : ""}`}>
       <header className="run-head">
         <p className="run-prompt">{run.prompt}</p>
         <span className="mono muted">{run.model}</span>
       </header>
+
+      <p className={`run-summary ${m?.cache?.startsWith("hit") ? "is-hit" : ""} ${run.error ? "is-error" : ""}`}>
+        {summarize(run, m, tier)}
+      </p>
 
       <div className="answer">
         {run.text || (run.pending ? <span className="muted">Waiting for the first token…</span> : null)}
@@ -214,18 +291,33 @@ function RunCard({ run }: { run: Run }) {
             </Chip>}
             {m.target && <Chip>served by {m.target}</Chip>}
             {m.pii && <Chip tone="warn">PII {m.pii}</Chip>}
+            <Hint label="What do these tags mean?">
+              <b>cache hit-exact</b>: the same prompt was answered before. <b>hit-semantic</b>: a prompt with
+              the same meaning was. <b>miss</b>: a model was called and the answer is now cached.{" "}
+              <b>tier</b>: how hard the router judged the prompt (0 = easy, 1 = hard) and which tier it picked.{" "}
+              <b>served by</b>: the provider model that answered.
+            </Hint>
           </div>
 
           <dl className="metrics">
-            <div><dt>Gateway overhead</dt><dd>{m.overheadMs !== undefined ? fmtMs(m.overheadMs) : "–"}</dd></div>
-            <div><dt>First token</dt><dd>{m.firstTokenMs !== undefined ? fmtMs(m.firstTokenMs) : "–"}</dd></div>
-            <div><dt>Total</dt><dd>{fmtMs(m.latencyMs)}</dd></div>
             <div>
-              <dt>Tokens in / out</dt>
+              <dt>Gateway overhead <Hint>Time the gateway itself added: auth, rate limit, cache lookup and routing. The target is under 15 ms on a cache miss.</Hint></dt>
+              <dd>{m.overheadMs !== undefined ? fmtMs(m.overheadMs) : "–"}</dd>
+            </div>
+            <div>
+              <dt>First token <Hint>How long until the first word arrived. With streaming on, this is what a user waits before text starts to appear.</Hint></dt>
+              <dd>{m.firstTokenMs !== undefined ? fmtMs(m.firstTokenMs) : "–"}</dd>
+            </div>
+            <div>
+              <dt>Total <Hint>The whole round trip measured in this browser, including the model's time.</Hint></dt>
+              <dd>{fmtMs(m.latencyMs)}</dd>
+            </div>
+            <div>
+              <dt>Tokens in / out <Hint>Prompt and answer size in tokens, which is what providers bill for. A cache hit costs no tokens.</Hint></dt>
               <dd>{run.result?.usage ? `${run.result.usage.prompt} / ${run.result.usage.completion}` : "–"}</dd>
             </div>
             <div>
-              <dt>Quota left</dt>
+              <dt>Quota left <Hint>Requests this key may still send in the current minute before the gateway answers 429.</Hint></dt>
               <dd>{m.remainingRequests !== undefined ? `${m.remainingRequests.toLocaleString()} req` : "–"}</dd>
             </div>
           </dl>
@@ -236,6 +328,10 @@ function RunCard({ run }: { run: Run }) {
               <a href={`${JAEGER}${m.traceId}`} target="_blank" rel="noreferrer">trace {m.traceId.slice(0, 12)}…</a>
             )}
             {m.requestId && <span>request {m.requestId.slice(0, 12)}</span>}
+            <span className="run-foot-actions">
+              {run.text && <CopyButton text={run.text} label="Copy answer" />}
+              <CopyButton text={curlFor(run)} label="Copy as curl" />
+            </span>
           </footer>
         </>
       )}

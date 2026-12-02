@@ -16,6 +16,8 @@ export default defineConfig({
       "/v1": { target, changeOrigin: true },
       "/admin": { target, changeOrigin: true },
       "/readyz": { target, changeOrigin: true },
+      "/healthz": { target, changeOrigin: true },
+      "/ui": { target, changeOrigin: true },
     },
   },
   test: { environment: "node" },

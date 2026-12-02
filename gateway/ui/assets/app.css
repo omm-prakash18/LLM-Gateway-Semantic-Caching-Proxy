@@ -175,6 +175,54 @@ p, h1, h2, h3 { margin: 0; }
 .nav-links { display: flex; align-items: center; gap: 32px; font-size: 13px; font-weight: 500; }
 .nav-links a { padding: 12px 0; color: var(--text-2); text-decoration: none; }
 .nav-links a:hover { color: #fff; }
+.nav-links a { position: relative; transition: color var(--dur) var(--ease-inout); }
+.nav-links a::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 6px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--accent);
+  transform: scaleX(0);
+  transition: transform var(--dur-slow) var(--ease-spring);
+}
+.nav-links a:hover::after { transform: scaleX(0.6); }
+.nav-links a.is-current { color: #fff; }
+.nav-links a.is-current::after { transform: scaleX(1); }
+
+kbd {
+  padding: 1px 5px;
+  border: 1px solid var(--line-2);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  font: 500 11px var(--font-mono);
+  color: var(--text-2);
+}
+.router-summary {
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--well);
+  border: 1px solid var(--line);
+  font-size: 15px;
+  line-height: 1.5;
+  color: var(--text);
+}
+.router-summary.is-hit { border-color: var(--accent-line); background: var(--accent-soft); }
+.copy-btn {
+  min-height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--line-2);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-2);
+  font: 500 12px var(--font-body);
+  cursor: pointer;
+  transition: border-color var(--dur), color var(--dur), background-color var(--dur);
+}
+.copy-btn:hover { border-color: var(--accent); color: var(--text); background: var(--accent-soft); }
+.terminal-bar { align-items: center; }
 
 /* ---------- hero ---------- */
 

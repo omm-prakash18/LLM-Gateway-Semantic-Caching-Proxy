@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { AdminClient, AdminError, type ApiKeyInfo, type Tenant } from "../api";
-import { AdminTokenBar, Chip } from "../ui";
+import { AdminTokenBar, Chip, ConfirmButton, CopyButton, Hint, useToast } from "../ui";
 
 interface Props {
   adminToken: string;
@@ -77,19 +77,22 @@ function NewTenant({ client, onCreated }: { client: AdminClient; onCreated: (id:
   const [id, setId] = useState("");
   const [rpm, setRpm] = useState("600");
   const [msg, setMsg] = useState<string>();
+  const toast = useToast();
   return (
     <form className="new-tenant" onSubmit={async (e) => {
       e.preventDefault();
       try {
         await client.createTenant({ id, rpm: Number(rpm), tpm: Number(rpm) * 2000 });
-        setMsg(`Created ${id}`);
+        setMsg(`Created ${id}. Create a key for it on the right.`);
+        toast(`Tenant ${id} created`);
         setId("");
         onCreated(id);
       } catch (err) {
         setMsg((err as Error).message);
+        toast(`Couldn't create the tenant: ${(err as Error).message}`, "bad");
       }
     }}>
-      <h3>New tenant</h3>
+      <h3>New tenant <Hint>A tenant is one team or service that calls the gateway. It gets its own limits and API keys. Ids use letters, digits, - and _.</Hint></h3>
       <div className="row">
         <input id="new-tenant-id" placeholder="tenant id, e.g. acme" pattern="[A-Za-z0-9_-]{1,64}" required
                value={id} onChange={(e) => setId(e.target.value)} />
@@ -116,13 +119,16 @@ function TenantDetail({ client, tenant, onChanged, onUseKey }: {
   const loadKeys = useCallback(() => client.keys(tenant.id).then(setKeys).catch(() => setKeys([])), [client, tenant.id]);
   useEffect(() => { loadKeys(); }, [loadKeys]);
 
+  const toast = useToast();
   const act = async (label: string, fn: () => Promise<unknown>) => {
     try {
       await fn();
       setStatus(`${label}. Gateways pick this up within a second.`);
+      toast(label);
       onChanged();
     } catch (e) {
       setStatus(`${label} failed: ${(e as Error).message}`);
+      toast(`${label} failed: ${(e as Error).message}`, "bad");
     }
   };
 
@@ -140,20 +146,20 @@ function TenantDetail({ client, tenant, onChanged, onUseKey }: {
           min_tier: (form.min_tier || null) as Tenant["min_tier"], pii_mode: (form.pii_mode || null) as Tenant["pii_mode"],
         }));
       }}>
-        <label className="field"><span>Requests / min</span>
+        <label className="field"><span>Requests / min <Hint>How many requests this tenant may send per minute across all gateway pods. Beyond it the gateway answers 429.</Hint></span>
           <input id="t-rpm" type="number" min="1" value={form.rpm} onChange={(e) => setForm({ ...form, rpm: e.target.value })} /></label>
-        <label className="field"><span>Tokens / min</span>
+        <label className="field"><span>Tokens / min <Hint>Prompt plus answer tokens per minute. Cache hits don't count.</Hint></span>
           <input id="t-tpm" type="number" min="1" value={form.tpm} onChange={(e) => setForm({ ...form, tpm: e.target.value })} /></label>
-        <label className="field"><span>Priority</span>
+        <label className="field"><span>Priority <Hint>Interactive traffic is served first. Batch traffic waits longer when the gateway is busy.</Hint></span>
           <select id="t-priority" value={form.priority} onChange={(e) => setForm({ ...form, priority: e.target.value as Tenant["priority"] })}>
             <option value="interactive">interactive</option><option value="batch">batch</option>
           </select></label>
-        <label className="field"><span>Lowest model tier</span>
+        <label className="field"><span>Lowest model tier <Hint>With model "auto", the router never picks a tier below this one for this tenant.</Hint></span>
           <select id="t-tier" value={form.min_tier} onChange={(e) => setForm({ ...form, min_tier: e.target.value })}>
             <option value="">any (router decides)</option><option value="small">small</option>
             <option value="medium">medium</option><option value="frontier">frontier</option>
           </select></label>
-        <label className="field"><span>PII handling</span>
+        <label className="field"><span>PII handling <Hint>What to do with emails, card numbers and similar: keep those prompts out of the cache, redact them before they reach a provider, or do nothing.</Hint></span>
           <select id="t-pii" value={form.pii_mode} onChange={(e) => setForm({ ...form, pii_mode: e.target.value })}>
             <option value="">gateway default (don't cache)</option><option value="no_cache">don't cache</option>
             <option value="redact">redact before sending</option><option value="off">off</option>
@@ -162,9 +168,9 @@ function TenantDetail({ client, tenant, onChanged, onUseKey }: {
                onChange={(e) => setForm({ ...form, enabled: e.target.checked })} /> Enabled</label>
         <div className="actions">
           <button type="submit" className="primary">Save changes</button>
-          <button type="button" className="ghost" onClick={() => act("Cache purged", () => client.purgeCache(tenant.id))}>
-            Purge this tenant's cache
-          </button>
+          <ConfirmButton label="Purge this tenant's cache" question="Delete every cached answer for this tenant?"
+                         confirmLabel="Purge" className="ghost"
+                         onConfirm={() => act("Cache purged", () => client.purgeCache(tenant.id))} />
         </div>
       </form>
       {status && <p className="muted status-line">{status}</p>}
@@ -175,8 +181,12 @@ function TenantDetail({ client, tenant, onChanged, onUseKey }: {
           try {
             const k = await client.createKey(tenant.id);
             setNewKey(k.key);
+            toast("Key created. Copy it now: it is shown only once.");
             loadKeys();
-          } catch (e) { setStatus(`Create key failed: ${(e as Error).message}`); }
+          } catch (e) {
+            setStatus(`Create key failed: ${(e as Error).message}`);
+            toast(`Create key failed: ${(e as Error).message}`, "bad");
+          }
         }}>Create key</button>
       </div>
 
@@ -185,7 +195,7 @@ function TenantDetail({ client, tenant, onChanged, onUseKey }: {
           <p>Copy this key now. It is shown once and stored only as a hash.</p>
           <code className="mono">{newKey}</code>
           <div className="actions">
-            <button type="button" onClick={() => navigator.clipboard?.writeText(newKey).catch(() => undefined)}>Copy</button>
+            <CopyButton text={newKey} className="" />
             <button type="button" className="primary" onClick={() => onUseKey(newKey)}>Use in Playground</button>
           </div>
         </div>
@@ -200,10 +210,11 @@ function TenantDetail({ client, tenant, onChanged, onUseKey }: {
               <td>{new Date(k.created_at).toLocaleString()}</td>
               <td>{k.revoked_at ? <Chip tone="bad">revoked</Chip> : <Chip tone="good">active</Chip>}</td>
               <td>{!k.revoked_at && (
-                <button type="button" className="ghost danger" onClick={() => act("Key revoked", async () => {
-                  await client.revokeKey(k.id);
-                  await loadKeys();
-                })}>Revoke</button>
+                <ConfirmButton label="Revoke" question="Revoke this key? Calls using it fail at once."
+                               confirmLabel="Revoke" onConfirm={() => act("Key revoked", async () => {
+                                 await client.revokeKey(k.id);
+                                 await loadKeys();
+                               })} />
               )}</td>
             </tr>
           ))}

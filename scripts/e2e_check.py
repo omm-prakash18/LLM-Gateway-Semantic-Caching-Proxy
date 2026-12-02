@@ -52,8 +52,19 @@ def chat(base, key, text, model="mock/echo", stream=False, nocache=False, timeou
     return r, (time.perf_counter() - t0) * 1000
 
 
+def scrape(base) -> str:
+    """/metrics of one gateway. Envoy doesn't expose /metrics publicly (it carries tenant labels), so
+    for the gateways behind it (GW1) read a replica from inside the Docker network, as Prometheus does."""
+    if base != GW1:
+        return client(base).get("/metrics").text
+    code = "import urllib.request;print(urllib.request.urlopen('http://127.0.0.1:8080/metrics').read().decode())"
+    out = subprocess.run(["docker", "exec", "deploy-gateway-1", "python", "-c", code],
+                         check=True, capture_output=True, text=True)
+    return out.stdout
+
+
 def metric(base, pattern) -> float | None:
-    m = re.search(pattern, client(base).get("/metrics").text, re.M)
+    m = re.search(pattern, scrape(base), re.M)
     return float(m.group(1)) if m else None
 
 
