@@ -23,6 +23,7 @@ async def test_ui_page_is_served_with_security_headers(client):
     csp = r.headers["content-security-policy"]
     assert "connect-src 'self'" in csp and "script-src 'self'" in csp
     assert r.headers["x-content-type-options"] == "nosniff"
+    assert r.headers["cache-control"] == "no-cache"  # a deploy is never hidden behind a stale cache
 
 
 async def test_every_local_asset_the_page_references_exists(client):

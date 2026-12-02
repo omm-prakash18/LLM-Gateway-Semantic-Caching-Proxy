@@ -581,6 +581,80 @@
     };
   }
 
+  // ------------------------------------------------------------------ request flowing through the stops
+
+  /* While the "How it works" grid is on screen, a request walks the six stops: first a cache miss
+     that goes all the way to stop 6, then a repeat that is answered at stop 3. Hovering the grid
+     hands control to the visitor; leaving it resumes the loop. */
+  function initStepsFlow() {
+    const grid = $(".steps");
+    const steps = $$(".steps .step");
+    const legend = $("[data-flow-legend]");
+    if (!grid || steps.length !== 6 || reducedMotion) return;
+    const label = legend && $("[data-flow-label]", legend);
+    const names = steps.map((s) => $(".h3", s).textContent);
+    const RUNS = [
+      { kind: "First request · cache miss", path: [0, 1, 2, 3, 4, 5], hitAt: -1 },
+      { kind: "Same prompt again · cache hit", path: [0, 1, 2], hitAt: 2 },
+    ];
+    let run = 0;
+    let pos = -1;
+    let timer = 0;
+    let visible = false;
+    let hovering = false;
+
+    const clear = () => steps.forEach((s) => s.classList.remove("is-active", "is-done", "is-hit"));
+
+    function tick() {
+      const r = RUNS[run];
+      pos += 1;
+      if (pos >= r.path.length) {
+        // pause on the finished run, then start the next one
+        run = (run + 1) % RUNS.length;
+        pos = -1;
+        timer = setTimeout(() => { clear(); tick(); }, 1600);
+        return;
+      }
+      clear();
+      r.path.slice(0, pos).forEach((i) => steps[i].classList.add("is-done"));
+      const current = steps[r.path[pos]];
+      current.classList.add("is-active");
+      const exiting = r.hitAt === r.path[pos];
+      if (exiting) current.classList.add("is-hit");
+      if (label) {
+        label.textContent = r.kind + " → stop " + (r.path[pos] + 1) + ", " + names[r.path[pos]] +
+          (exiting ? " (answered from cache)" : "");
+      }
+      timer = setTimeout(tick, 950);
+    }
+
+    function sync() {
+      clearTimeout(timer);
+      if (visible && !hovering) {
+        if (legend) legend.hidden = false;
+        pos = -1;
+        tick();
+      } else {
+        clear();
+        if (legend && hovering) legend.hidden = true;
+      }
+    }
+
+    grid.addEventListener("pointerenter", () => { hovering = true; sync(); });
+    grid.addEventListener("pointerleave", () => { hovering = false; sync(); });
+    if ("IntersectionObserver" in window) {
+      new IntersectionObserver((entries) => {
+        visible = entries.some((e) => e.isIntersecting);
+        sync();
+        // Any overlap with the middle band of the screen: works even when the stacked grid
+        // (phones) is taller than the viewport, where a ratio threshold could never be met.
+      }, { threshold: 0, rootMargin: "-25% 0px -25% 0px" }).observe(grid);
+    } else {
+      visible = true;
+      sync();
+    }
+  }
+
   // ------------------------------------------------------------------ card tilt
 
   function initTilt() {
@@ -622,6 +696,7 @@
     checkReady();
     initRouter();
     initTilt();
+    initStepsFlow();
     let scene = null;
     if (canAfford3D()) {
       try { scene = initScene(); } catch (err) { console.warn("3D hero disabled:", err); }

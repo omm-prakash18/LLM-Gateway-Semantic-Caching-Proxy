@@ -71,6 +71,9 @@ class UIStaticFiles(StaticFiles):
         response.headers.setdefault("Content-Security-Policy", UI_CSP)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("Referrer-Policy", "no-referrer")
+        # Asset names aren't content-hashed, so make browsers revalidate (cheap: ETag -> 304)
+        # instead of guessing a cache lifetime and showing an old page after a deploy.
+        response.headers.setdefault("Cache-Control", "no-cache")
         return response
 
 

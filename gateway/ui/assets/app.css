@@ -334,6 +334,86 @@ p, h1, h2, h3 { margin: 0; }
   font-weight: 600;
 }
 
+/* ---------- steps: hover + "request in flight" ---------- */
+
+.step {
+  position: relative;
+  isolation: isolate;
+  transition: background-color var(--dur-slow) var(--ease-inout);
+}
+/* progress rail along the top edge: fills on hover and while the request is "at" this stop */
+.step::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  background: var(--accent);
+  transform: scaleX(0);
+  transform-origin: left;
+  transition: transform 700ms var(--ease-inout);
+}
+/* arrow that slides in at the bottom-right */
+.step::after {
+  content: "→";
+  position: absolute;
+  right: 24px;
+  bottom: 12px;
+  font: 500 18px/1 var(--font-body);
+  color: var(--accent-ink);
+  opacity: 0;
+  transform: translateX(-10px);
+  transition: opacity var(--dur) var(--ease-inout), transform var(--dur-slow) var(--ease-spring);
+}
+.step:last-child::after { content: "↩"; }
+.step .step-num {
+  display: inline-grid;
+  place-items: center;
+  align-self: flex-start;
+  min-width: 34px;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--rule);
+  border-radius: 999px;
+  transition: background-color var(--dur) var(--ease-inout), color var(--dur), border-color var(--dur);
+}
+.step .h3 { transition: transform var(--dur-slow) var(--ease-spring), color var(--dur); }
+
+.step:hover,
+.step.is-active { background: #fffaf7; }
+.step:hover::before,
+.step.is-active::before { transform: scaleX(1); }
+.step:hover::after,
+.step.is-active::after { opacity: 1; transform: none; }
+.step:hover .step-num,
+.step.is-active .step-num { background: var(--accent); border-color: var(--accent); color: var(--ink); }
+.step:hover .h3,
+.step.is-active .h3 { transform: translateX(4px); }
+/* stops the request already passed keep a faint trail */
+.step.is-done::before { transform: scaleX(1); opacity: 0.28; }
+.step.is-done .step-num { border-color: var(--accent-line); color: var(--accent-ink); }
+
+/* stop 3 on a cache hit: the tag lights up and the request leaves the line here */
+.step-key.is-active .step-tag { background: var(--accent); color: var(--ink); animation: tag-pulse 1.1s var(--ease-inout) infinite; }
+.step-key.is-hit::after { content: "↩"; }
+@keyframes tag-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 var(--accent-line); }
+  50% { box-shadow: 0 0 0 6px rgba(255, 107, 44, 0); }
+}
+
+.steps-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  margin-top: -36px;
+  font: 13px/1.4 var(--font-mono);
+  color: var(--muted-dark);
+}
+.steps-legend .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
+.steps-legend [data-flow-label] { color: var(--text-dark); }
+
 /* ---------- live router ---------- */
 
 .router {
