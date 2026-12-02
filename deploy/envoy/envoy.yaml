@@ -56,6 +56,13 @@ static_resources:
   clusters:
     - name: gateway
       type: STRICT_DNS            # resolves every replica behind the "gateway" service name
+      # Close idle upstream connections before uvicorn does (its keep-alive is 5 s); otherwise a
+      # request can land on a connection the server is closing and Envoy answers 503.
+      typed_extension_protocol_options:
+        envoy.extensions.upstreams.http.v3.HttpProtocolOptions:
+          "@type": type.googleapis.com/envoy.extensions.upstreams.http.v3.HttpProtocolOptions
+          common_http_protocol_options: {idle_timeout: 4s}
+          explicit_http_config: {http_protocol_options: {}}
       dns_refresh_rate: 5s
       lb_policy: LEAST_REQUEST
       connect_timeout: 0.25s        # same-network connects take ~1 ms; fail fast on a dead replica
@@ -94,6 +101,13 @@ static_resources:
 
     - name: admin
       type: STRICT_DNS
+      # Close idle upstream connections before uvicorn does (its keep-alive is 5 s); otherwise a
+      # request can land on a connection the server is closing and Envoy answers 503.
+      typed_extension_protocol_options:
+        envoy.extensions.upstreams.http.v3.HttpProtocolOptions:
+          "@type": type.googleapis.com/envoy.extensions.upstreams.http.v3.HttpProtocolOptions
+          common_http_protocol_options: {idle_timeout: 4s}
+          explicit_http_config: {http_protocol_options: {}}
       lb_policy: ROUND_ROBIN
       connect_timeout: 1s
       load_assignment:
@@ -103,6 +117,13 @@ static_resources:
               - endpoint: {address: {socket_address: {address: admin, port_value: 8090}}}
     - name: console
       type: STRICT_DNS
+      # Close idle upstream connections before uvicorn does (its keep-alive is 5 s); otherwise a
+      # request can land on a connection the server is closing and Envoy answers 503.
+      typed_extension_protocol_options:
+        envoy.extensions.upstreams.http.v3.HttpProtocolOptions:
+          "@type": type.googleapis.com/envoy.extensions.upstreams.http.v3.HttpProtocolOptions
+          common_http_protocol_options: {idle_timeout: 4s}
+          explicit_http_config: {http_protocol_options: {}}
       lb_policy: ROUND_ROBIN
       connect_timeout: 1s
       load_assignment:

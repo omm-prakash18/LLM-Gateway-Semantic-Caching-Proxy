@@ -1,3 +1,4 @@
+import { devDefaults } from "./settings";
 import { createContext, useCallback, useContext, useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from "react";
 
 // ------------------------------------------------------------------ toasts
@@ -121,66 +122,151 @@ const prefersReducedMotion = () => {
   try { return window.matchMedia("(prefers-reduced-motion: reduce)").matches; } catch { return false; }
 };
 
-/** Three depth layers behind the page header. Scrolling moves each at its own speed and the
- *  pointer tilts them slightly, so the header reads as having depth. Transforms only (GPU), one
- *  rAF per frame, and nothing at all under "reduce motion". */
-function ParallaxBackdrop() {
-  const ref = useRef<HTMLDivElement>(null);
+/** A LiDAR-style point cloud: a terrain of points drawn in perspective (2.5D) with a scan line
+ *  sweeping through it. Points the scan has passed light up in the signal colour and fade back to the
+ *  cloud colour. The pointer turns the terrain a little; scrolling tilts it and lifts it away.
+ *  Canvas 2D only (no WebGL), paused off-screen, one still frame under "reduce motion". */
+function ScanField({ index }: { index?: string }) {
+  const ref = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
-    const root = ref.current;
-    if (!root || prefersReducedMotion()) return;
-    const layers = Array.from(root.querySelectorAll<HTMLElement>("[data-depth]"));
-    let px = 0, py = 0, tx = 0, ty = 0, frame = 0;
-    const paint = () => {
-      frame = 0;
-      px += (tx - px) * 0.12;
-      py += (ty - py) * 0.12;
-      const y = window.scrollY;
-      for (const el of layers) {
-        const d = Number(el.dataset.depth);
-        el.style.transform = `translate3d(${(px * d * 18).toFixed(2)}px, ${(y * d * 0.35 + py * d * 12).toFixed(2)}px, 0)`;
+    const canvas = ref.current;
+    const ctx = canvas?.getContext("2d");
+    if (!canvas || !ctx) return;
+    const still = prefersReducedMotion();
+    const css = getComputedStyle(document.documentElement);
+    const rgb = (name: string, fallback: [number, number, number]): [number, number, number] => {
+      const v = css.getPropertyValue(name).trim();
+      const m = /^#([0-9a-f]{6})$/i.exec(v);
+      if (!m) return fallback;
+      const n = parseInt(m[1], 16);
+      return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+    };
+    const cloud = rgb("--cloud", [111, 135, 145]);
+    const signal = rgb("--accent", [255, 181, 71]);
+
+    // deterministic terrain: a few octaves of smooth value noise, so every load draws the same land
+    const hash = (x: number, z: number) => {
+      const h = Math.sin(x * 127.1 + z * 311.7) * 43758.5453;
+      return h - Math.floor(h);
+    };
+    const smooth = (x: number, z: number) => {
+      const xi = Math.floor(x), zi = Math.floor(z), xf = x - xi, zf = z - zi;
+      const u = xf * xf * (3 - 2 * xf), v = zf * zf * (3 - 2 * zf);
+      const a = hash(xi, zi), b = hash(xi + 1, zi), c = hash(xi, zi + 1), d = hash(xi + 1, zi + 1);
+      return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
+    };
+    const height = (x: number, z: number) =>
+      smooth(x * 2.2, z * 2.2) * 0.55 + smooth(x * 5.1 + 7, z * 5.1) * 0.25 + smooth(x * 11 + 3, z * 11 + 9) * 0.08;
+
+    const COLS = 96, ROWS = 46;
+    const pts: { x: number; y: number; z: number; lit: number }[] = [];
+    for (let r = 0; r < ROWS; r++) {
+      for (let c = 0; c < COLS; c++) {
+        const x = (c / (COLS - 1)) * 2 - 1;
+        const z = r / (ROWS - 1);
+        pts.push({ x, y: height(x * 1.6 + 2, z * 1.6), z, lit: 0 });
       }
-      if (Math.abs(tx - px) > 0.001 || Math.abs(ty - py) > 0.001) frame = requestAnimationFrame(paint);
+    }
+
+    let w = 0, h = 0, dpr = 1, frame = 0, last = 0, t = 0, visible = true;
+    let px = 0, tx = 0;
+    const resize = () => {
+      dpr = Math.min(window.devicePixelRatio || 1, 2);
+      w = canvas.clientWidth; h = canvas.clientHeight;
+      canvas.width = Math.max(1, Math.round(w * dpr));
+      canvas.height = Math.max(1, Math.round(h * dpr));
     };
-    const kick = () => { if (!frame) frame = requestAnimationFrame(paint); };
-    const onMove = (e: PointerEvent) => {
-      tx = (e.clientX / window.innerWidth) * 2 - 1;
-      ty = (e.clientY / window.innerHeight) * 2 - 1;
-      kick();
+
+    const draw = (dt: number) => {
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, w, h);
+      const scroll = Math.min(1, window.scrollY / Math.max(1, h));
+      px += (tx - px) * Math.min(1, dt * 3);
+      const yaw = -0.32 + px * 0.18;                    // pointer turns the terrain
+      const tilt = 0.62 + scroll * 0.3;                 // scroll tilts it down...
+      const lift = scroll * h * 0.25;                   // ...and lifts it away (parallax)
+      const cy = Math.cos(yaw), sy = Math.sin(yaw), ct = Math.cos(tilt), st = Math.sin(tilt);
+      const f = Math.max(w, 600) * 0.62;
+      const cx = w * 0.7, cyScr = h * 0.86 - lift;       // low, on the 61.8% side, under the text
+      const sweep = (t * 0.16) % 1.35 - 0.15;            // scan plane position along depth
+
+      for (const p of pts) {
+        // scan: points the plane passes light up, then decay
+        if (Math.abs(p.z - sweep) < 0.018) p.lit = 1;
+        else p.lit = Math.max(0, p.lit - dt * 0.55);
+        // world -> camera: centre, yaw around Y, tilt around X, push back
+        const X = p.x * 1.2, Y = (p.y - 0.4) * 0.34, Z = (p.z - 0.5) * 1.5;
+        const x1 = X * cy - Z * sy, z1 = X * sy + Z * cy;
+        const y2 = Y * ct - z1 * st, z2 = Y * st + z1 * ct + 3.1;
+        if (z2 <= 0.2) continue;
+        const sx = cx + (x1 * f) / z2, syy = cyScr - (y2 * f) / z2;
+        if (sx < -4 || sx > w + 4 || syy < -4 || syy > h + 4) continue;
+        const depth = Math.max(0, Math.min(1, (z2 - 2) / 2.4));
+        const a = (0.16 + (1 - depth) * 0.42) * (1 - p.lit) + p.lit * 0.95;
+        const col = p.lit > 0.02 ? signal : cloud;
+        const size = 1 + (1 - depth) * 1.1 + p.lit * 0.8;
+        ctx.fillStyle = `rgba(${col[0]},${col[1]},${col[2]},${a.toFixed(3)})`;
+        ctx.fillRect(sx, syy, size, size);
+      }
     };
-    window.addEventListener("scroll", kick, { passive: true });
+
+    const tick = (now: number) => {
+      frame = 0;
+      const dt = last ? Math.min(0.05, (now - last) / 1000) : 0.016;
+      last = now;
+      t += dt;
+      draw(dt);
+      if (visible && !still) frame = requestAnimationFrame(tick);
+    };
+    const start = () => { if (!frame) { last = 0; frame = requestAnimationFrame(tick); } };
+
+    resize();
+    if (still) {
+      t = 2.5;                                          // a frame mid-scan
+      for (let i = 0; i < 40; i++) draw(0.05);
+    } else start();
+
+    const ro = new ResizeObserver(() => { resize(); if (still) draw(0); });
+    ro.observe(canvas);
+    const io = new IntersectionObserver(([e]) => {
+      visible = e.isIntersecting;
+      if (visible && !still) start();
+    });
+    io.observe(canvas);
+    const onMove = (e: PointerEvent) => { tx = (e.clientX / window.innerWidth) * 2 - 1; };
     window.addEventListener("pointermove", onMove, { passive: true });
-    kick();
     return () => {
       cancelAnimationFrame(frame);
-      window.removeEventListener("scroll", kick);
+      ro.disconnect();
+      io.disconnect();
       window.removeEventListener("pointermove", onMove);
     };
   }, []);
   return (
-    <div className="parallax" ref={ref} aria-hidden="true">
-      <div className="px-layer px-grid" data-depth="0.15" />
-      <div className="px-layer px-glow" data-depth="0.45" />
-      <div className="px-layer px-mark" data-depth="0.8">
-        <svg viewBox="0 0 24 24" fill="none"><path d="M2 12h7M9 12c4.5 0 5-7 13-7M9 12h13M9 12c4.5 0 5 7 13 7" stroke="currentColor" strokeWidth="0.6" strokeLinecap="round" /></svg>
-      </div>
+    <div className="scanfield" aria-hidden="true">
+      <canvas ref={ref} />
+      {index && <span className="scan-index">[ SCAN {index} · φ 1.618 ]</span>}
     </div>
   );
 }
 
 /** The heading block every view starts with: eyebrow, animated title, one-line description. */
-export function PageHeader({ eyebrow, title, description, aside }: {
-  eyebrow: string; title: string; description: string; aside?: ReactNode;
+export function PageHeader({ eyebrow, title, description, aside, index }: {
+  eyebrow: string; title: string; description: string; aside?: ReactNode; index?: string;
 }) {
+  // Golden split: the title takes 61.8% of the row, the description the other 38.2%,
+  // its baseline aligned with the title's last line.
   return (
     <header className="page-header">
-      <ParallaxBackdrop />
+      <ScanField index={index} />
       <div className="page-header-text">
-        <p className="eyebrow fade-up">{eyebrow}</p>
+        <p className="eyebrow fade-up"><span className="eyebrow-index">{index}</span>{eyebrow}</p>
         <h1 className="page-title"><AnimatedText text={title} /></h1>
-        <p className="page-desc fade-up" style={{ "--d": "220ms" } as CSSProperties}>{description}</p>
       </div>
-      {aside && <div className="page-header-aside fade-up">{aside}</div>}
+      <div className="page-header-side">
+        <p className="page-desc fade-up" style={{ "--d": "260ms" } as CSSProperties}>{description}</p>
+        {aside && <div className="page-header-aside fade-up">{aside}</div>}
+      </div>
     </header>
   );
 }
@@ -221,7 +307,7 @@ export function AdminTokenBar({ token, onToken, error }: { token: string; onToke
         <input id="admin-token" type="password" className="mono" value={token} onChange={(e) => onToken(e.target.value.trim())} />
       </label>
       <small className={error ? "error-text" : "muted"}>
-        {error ?? "Sent as a bearer token to the admin API. Docker dev default: dev-admin-token."}
+        {error ?? (devDefaults ? "Sent as a bearer token to the admin API. Docker dev default: dev-admin-token." : "Sent as a bearer token to the admin API. Ask your operator for it.")}
       </small>
     </div>
   );

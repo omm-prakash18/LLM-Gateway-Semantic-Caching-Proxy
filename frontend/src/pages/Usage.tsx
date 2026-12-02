@@ -60,6 +60,9 @@ export default function Usage({ adminToken, onAdminToken }: { adminToken: string
         {report && (
           <>
             <div className="tiles">
+              <Tile label="Saved" value={`${report.savings_pct.toFixed(1)}%`} emphasis
+                    caption={`${fmtUsd(report.counterfactual_cost_usd - report.cost_usd)} less than sending every request to the frontier model`}
+                    hint="1 − actual ÷ all-frontier. The architecture target is at least 40%." />
               <Tile label="Requests" value={report.requests.toLocaleString()}
                     hint="Every request the gateway answered in this window, including errors and cache hits." />
               <Tile label="Cache hit rate" value={`${(report.cache_hit_rate * 100).toFixed(1)}%`}
@@ -68,8 +71,6 @@ export default function Usage({ adminToken, onAdminToken }: { adminToken: string
                     hint="What the traffic cost at each model's list price, after caching and routing." />
               <Tile label="All-frontier cost" value={fmtUsd(report.counterfactual_cost_usd)}
                     hint="What the same traffic would have cost if every request went to the frontier model with no cache." />
-              <Tile label="Saved" value={`${report.savings_pct.toFixed(1)}%`} emphasis
-                    hint="1 − actual ÷ all-frontier. The architecture target is at least 40%." />
             </div>
 
             <table className="table">
@@ -108,11 +109,12 @@ export default function Usage({ adminToken, onAdminToken }: { adminToken: string
   );
 }
 
-function Tile({ label, value, emphasis, hint }: { label: string; value: string; emphasis?: boolean; hint?: string }) {
+function Tile({ label, value, emphasis, hint, caption }: { label: string; value: string; emphasis?: boolean; hint?: string; caption?: string }) {
   return (
     <div className={emphasis ? "tile emphasis" : "tile"}>
       <span className="tile-label">{label}{hint && <Hint>{hint}</Hint>}</span>
       <span className="tile-value">{value}</span>
+      {caption && <span className="tile-caption">{caption}</span>}
     </div>
   );
 }

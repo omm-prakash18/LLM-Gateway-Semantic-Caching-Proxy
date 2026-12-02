@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { chat, listModels, type ChatResult, type ModelInfo } from "../api";
 import { Chip, CopyButton, FormSection, Hint, cacheTone, fmtMs } from "../ui";
+import { devDefaults } from "../settings";
 
 interface Run {
   id: number;
@@ -87,7 +88,9 @@ export default function Playground({ apiKey, onApiKey }: { apiKey: string; onApi
         <label className="field">
           <span>API key</span>
           <input id="api-key" className="mono" value={apiKey} onChange={(e) => onApiKey(e.target.value.trim())} />
-          <small>Dev keys: sk-gw-dev-demo (600/min), sk-gw-dev-batch, sk-gw-dev-loadtest</small>
+          <small>{devDefaults
+            ? "Dev keys: sk-gw-dev-demo (600/min), sk-gw-dev-batch, sk-gw-dev-loadtest"
+            : "A gateway key from Tenants & keys. It stays in this browser."}</small>
         </label>
         </FormSection>
 

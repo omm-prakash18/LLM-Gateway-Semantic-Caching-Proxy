@@ -33,3 +33,6 @@ frontend/dist/
 
 # SSO: who may sign in (personal data, never committed)
 deploy/sso/allowed-emails.txt
+
+# Vercel CLI project link (per machine)
+.vercel/

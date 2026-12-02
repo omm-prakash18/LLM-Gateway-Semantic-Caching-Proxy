@@ -6,7 +6,9 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY . .
-RUN npm run build
+# Local Docker stack: keep the dev key and admin token prefilled (never set this for public builds).
+ARG VITE_DEV_DEFAULTS=1
+RUN VITE_DEV_DEFAULTS=$VITE_DEV_DEFAULTS npm run build
 
 FROM nginx:1.27-alpine
 COPY nginx.conf /etc/nginx/conf.d/default.conf
