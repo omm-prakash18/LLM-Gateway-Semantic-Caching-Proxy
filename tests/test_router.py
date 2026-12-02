@@ -74,7 +74,7 @@ def routing_config():
 
 
 def make_router(registry, config, embedder_id="hashing:384"):
-    full, feats = load_models("gateway/router/models")
+    full, feats = load_models("gateway/router/models", embedder_id)
     return SemanticRouter(
         registry, config, model=full, features_model=feats,
         embedder=BatchingEmbedder(HashingEmbedder(384)), embedder_id=embedder_id, embed_timeout_s=1,
@@ -144,3 +144,12 @@ async def test_routing_disabled_rejects_auto(app, client):
     app.state.gateway.service.router = None
     r = await client.post(CHAT, json=req(SIMPLE).model_dump(exclude_none=True), headers={"authorization": f"Bearer {SMALL_KEY}"})
     assert r.status_code == 400
+
+
+def test_each_embedder_gets_its_own_full_model():
+    local, _ = load_models("gateway/router/models", "hashing:384")
+    docker, _ = load_models("gateway/router/models", "openai:hashing:384")
+    unknown, feats = load_models("gateway/router/models", "openai:some-other-model:768")
+    assert local.embedder == "hashing:384"
+    assert docker.embedder == "openai:hashing:384"
+    assert unknown is None and feats is not None  # never a model trained on different vectors

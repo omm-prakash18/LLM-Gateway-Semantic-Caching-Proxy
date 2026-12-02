@@ -1,0 +1,31 @@
+{
+  "trained_at": "202612020218",
+  "data": "synthetic",
+  "embedder": "hashing:384",
+  "n_train": 247,
+  "n_test": 116,
+  "full_model": {
+    "accuracy": 0.9914,
+    "complex_recall": 1.0,
+    "complex_precision": 0.9844,
+    "complex_routed_to_small": 0.0,
+    "simple_routed_to_frontier": 0.0189,
+    "tier_share": {
+      "small": 0.4483,
+      "medium": 0.0,
+      "frontier": 0.5517
+    }
+  },
+  "features_model": {
+    "accuracy": 1.0,
+    "complex_recall": 1.0,
+    "complex_precision": 1.0,
+    "complex_routed_to_small": 0.0,
+    "simple_routed_to_frontier": 0.0,
+    "tier_share": {
+      "small": 0.4483,
+      "medium": 0.0086,
+      "frontier": 0.5431
+    }
+  }
+}

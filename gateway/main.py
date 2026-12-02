@@ -128,7 +128,7 @@ def build_router(
     if not settings.router_enabled:
         return None
     config = RoutingConfig.from_dict(config_store.routing())
-    full, features = load_models(settings.router_model_dir)
+    full, features = load_models(settings.router_model_dir, settings.embedder_id)
     return SemanticRouter(
         registry,
         config,

@@ -61,6 +61,8 @@ services:
       GW_ENABLE_MOCK_PROVIDER: "true"
       GW_EMBEDDING_BACKEND: openai
       GW_EMBEDDING_BASE_URL: http://embeddings:8081/v1
+      # Must name the model the embedding service really runs: router models are matched to it.
+      GW_EMBEDDING_MODEL: hashing
       GW_CACHE_EMBED_TIMEOUT_MS: "25"
       GW_DATABASE_URL: postgresql://gateway:gateway@postgres:5432/gateway
     depends_on:

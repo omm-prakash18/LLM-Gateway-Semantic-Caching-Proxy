@@ -5,8 +5,9 @@
     uv run python -m workers.router_training.train --embedding-url http://localhost:8081/v1 \
         --embedding-model BAAI/bge-small-en-v1.5                     # must match the gateway's embedder
 
-Writes ``router-full.npz`` (embedding + features), ``router-features.npz`` (features only) and
-``metrics.json`` to ``--out`` (default: gateway/router/models).
+Writes ``router-full--<embedder>.npz`` (embedding + features; one per embedder, so models for
+different embedding spaces live side by side), ``router-features.npz`` (features only) and
+``metrics--<embedder>.json`` to ``--out`` (default: gateway/router/models).
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ from gateway.cache.embeddings import Embedder, HashingEmbedder, OpenAICompatible
 from gateway.cache.keys import normalize
 from gateway.router.classifier import LogisticModel, train_logistic
 from gateway.router.features import extract_features
+from gateway.router.router import full_model_path, model_slug
 from gateway.schemas import ChatCompletionRequest
 from workers.router_training.dataset import Example, load_jsonl, split_by_group, synthetic_examples
 
@@ -110,9 +112,10 @@ async def main() -> None:
 
 def write_outputs(out: Path, full: LogisticModel, feats: LogisticModel, metrics: dict) -> None:
     out.mkdir(parents=True, exist_ok=True)
-    full.save(out / "router-full.npz")
+    full.save(full_model_path(out, full.embedder or ""))
     feats.save(out / "router-features.npz")
-    (out / "metrics.json").write_text(json.dumps(metrics, indent=2) + "\n", encoding="utf-8")
+    slug = model_slug(full.embedder or "")
+    (out / f"metrics--{slug}.json").write_text(json.dumps(metrics, indent=2) + "\n", encoding="utf-8")
 
 
 if __name__ == "__main__":

@@ -17,6 +17,8 @@ venv/
 *.safetensors
 *.bin
 models/
+# ...but the small trained router models ARE versioned
+!gateway/router/models/
 
 # OS / editors
 .DS_Store

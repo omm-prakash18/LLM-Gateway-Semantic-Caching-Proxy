@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -173,9 +174,29 @@ class SemanticRouter:
         return chain
 
 
-def load_models(directory: str | Path) -> tuple[LogisticModel | None, LogisticModel | None]:
-    """Load ``router-full.npz`` and ``router-features.npz`` if present."""
+def model_slug(embedder_id: str) -> str:
+    """File-name-safe embedder id: "openai:BAAI/bge-small:384" -> "openai_BAAI_bge-small_384"."""
+    return re.sub(r"[^A-Za-z0-9.-]+", "_", embedder_id).strip("_")
+
+
+def full_model_path(directory: str | Path, embedder_id: str) -> Path:
+    return Path(directory) / f"router-full--{model_slug(embedder_id)}.npz"
+
+
+def load_models(
+    directory: str | Path, embedder_id: str | None
+) -> tuple[LogisticModel | None, LogisticModel | None]:
+    """Load the full model trained on ``embedder_id`` (one file per embedder) and the shared
+    features-only model. A full model for a different embedder is never returned."""
     d = Path(directory)
-    full = LogisticModel.load(d / "router-full.npz") if (d / "router-full.npz").exists() else None
-    feats = LogisticModel.load(d / "router-features.npz") if (d / "router-features.npz").exists() else None
+    feats_path = d / "router-features.npz"
+    feats = LogisticModel.load(feats_path) if feats_path.exists() else None
+    full = None
+    if embedder_id is not None:
+        path = full_model_path(d, embedder_id)
+        if path.exists():
+            candidate = LogisticModel.load(path)
+            full = candidate if candidate.embedder == embedder_id else None
+        if full is None:
+            log.info("no router model for embedder %s in %s; using the features model", embedder_id, d)
     return full, feats
