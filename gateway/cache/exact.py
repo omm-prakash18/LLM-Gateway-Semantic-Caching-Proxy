@@ -14,6 +14,8 @@ from collections.abc import Callable
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
 
+from gateway.redis_health import RedisHealth
+
 log = logging.getLogger(__name__)
 
 
@@ -25,36 +27,40 @@ class ExactCache:
         l1_size: int = 10_000,
         l1_ttl_s: float = 60.0,
         prefix: str = "ex:",
-        degraded_for_s: float = 5.0,
         failures_to_degrade: int = 3,
+        probe_interval_s: float = 2.0,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.redis = redis
         self.l1_size = l1_size
         self.l1_ttl_s = l1_ttl_s
         self.prefix = prefix
-        self.degraded_for_s = degraded_for_s
-        self.failures_to_degrade = failures_to_degrade
-        self._failures = 0
         self.clock = clock
+        self.health = (
+            RedisHealth("exact cache", redis.ping, failures_to_degrade=failures_to_degrade,
+                        probe_interval_s=probe_interval_s)
+            if redis is not None else None
+        )
         self._l1: OrderedDict[str, tuple[float, bytes]] = OrderedDict()
         # L2 fallback when there is no Redis, or while Redis is unreachable.
         self._mem_l2: dict[str, tuple[float, bytes]] = {}
-        self._degraded_until = 0.0
 
     def _redis(self) -> Redis | None:
-        if self.redis is None or self.clock() < self._degraded_until:
+        if self.redis is None or (self.health is not None and self.health.degraded):
             return None
         return self.redis
 
     def _degrade(self, exc: Exception) -> None:
-        """Count a failure; only consecutive failures switch the cache to process memory."""
-        self._failures += 1
-        if self._failures < self.failures_to_degrade:
-            return
-        if self.clock() >= self._degraded_until:
-            log.warning("exact cache: Redis unavailable (%s); using process memory", exc)
-        self._degraded_until = self.clock() + self.degraded_for_s
+        if self.health is not None:
+            self.health.failed(exc)
+
+    def _ok(self) -> None:
+        if self.health is not None:
+            self.health.ok()
+
+    async def aclose(self) -> None:
+        if self.health is not None:
+            await self.health.aclose()
 
     def _l1_get(self, key: str) -> bytes | None:
         hit = self._l1.get(key)
@@ -84,7 +90,7 @@ class ExactCache:
             try:
                 value = await redis.get(full)
                 served_by_redis = True
-                self._failures = 0
+                self._ok()
             except (RedisError, OSError) as exc:
                 self._degrade(exc)
         if not served_by_redis:
@@ -102,7 +108,7 @@ class ExactCache:
         if redis is not None:
             try:
                 await redis.set(full, value, ex=ttl_s)
-                self._failures = 0
+                self._ok()
                 return
             except (RedisError, OSError) as exc:
                 self._degrade(exc)

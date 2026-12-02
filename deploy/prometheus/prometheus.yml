@@ -7,5 +7,9 @@ rule_files:
 
 scrape_configs:
   - job_name: gateway
-    static_configs:
-      - targets: ["gateway:8080"]
+    # DNS discovery: scrape EVERY replica behind the "gateway" service name, not just one.
+    dns_sd_configs:
+      - names: ["gateway"]
+        type: A
+        port: 8080
+        refresh_interval: 15s

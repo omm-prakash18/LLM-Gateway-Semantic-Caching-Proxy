@@ -47,11 +47,21 @@ services:
       EMB_DIM: "384"
     ports: ["8081:8081"]
 
+  envoy:
+    # Edge proxy: clients use :8080; Envoy spreads requests over the gateway replicas
+    # (least-request, health-checked). Admin/stats on :9901.
+    image: envoyproxy/envoy:v1.31.2
+    volumes:
+      - ./envoy/envoy.yaml:/etc/envoy/envoy.yaml:ro
+    ports: ["8080:8080", "9901:9901"]
+    depends_on: [gateway]
+
   gateway:
     build:
       context: ..
       dockerfile: Dockerfile
-    ports: ["8080:8080"]
+    deploy:
+      replicas: 2   # scale with: docker compose up -d --scale gateway=N
     env_file:
       - path: ../.env
         required: false
@@ -59,6 +69,7 @@ services:
       GW_REDIS_URL: redis://redis:6379/0
       GW_REDIS_CACHE_URL: redis://redis-cache:6379/0
       GW_ENABLE_MOCK_PROVIDER: "true"
+      GW_GATEWAY_PODS: "2"  # local rate-limit fallback splits quotas across replicas
       GW_EMBEDDING_BACKEND: openai
       GW_EMBEDDING_BASE_URL: http://embeddings:8081/v1
       # Must name the model the embedding service really runs: router models are matched to it.

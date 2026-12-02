@@ -323,6 +323,10 @@ def create_app(
         if state.breaker_sync:
             await state.breaker_sync.stop()
         await state.service.aclose()
+        if hasattr(state.limiter, "aclose"):
+            await state.limiter.aclose()
+        if state.cache is not None:
+            await state.cache.exact.aclose()
         if state.telemetry is not None:
             await state.telemetry.sink.aclose()
         await state.registry.aclose()

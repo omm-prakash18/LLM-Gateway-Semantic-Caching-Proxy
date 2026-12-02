@@ -85,7 +85,8 @@ def main() -> int:
     # ------------------------------------------------------------------ B. control plane
     print("\nB. Control plane + auth (Part 5, Part 2)")
     t_main, t_small = f"e2e-{run}", f"e2e-small-{run}"
-    admin("POST", "/admin/tenants", json={"id": t_main, "rpm": 100000, "tpm": 100000000})
+    # below the lease threshold (6,000 rpm), so its limits are checked exactly per request
+    admin("POST", "/admin/tenants", json={"id": t_main, "rpm": 5000, "tpm": 100000000})
     admin("POST", "/admin/tenants", json={"id": t_small, "rpm": 3, "tpm": 100000})
     admin("PUT", "/admin/config/routing", json={
         "tiers": {"small": ["mock/small-8b"], "medium": ["mock/medium"], "frontier": ["mock/frontier"]}})
@@ -180,20 +181,61 @@ def main() -> int:
     oh = float(r.headers["x-gateway-overhead-ms"])
     check("F", "gateway overhead on a routed miss < 15 ms", oh < 15, f"{oh:.2f} ms")
 
+    # ------------------------------------------------------------------ I. new capabilities
+    print("\nI. Deadlines, tracing, PII, edge proxy")
+    t0 = time.perf_counter()
+    r = client(GW2).post(
+        "/v1/chat/completions",
+        json={"model": "vllm/llama-8b", "messages": [{"role": "user", "content": f"deadline {run}"}]},
+        headers={"authorization": f"Bearer {key}", "cache-control": "no-store", "x-request-timeout": "0.3"},
+    )
+    took = (time.perf_counter() - t0) * 1000
+    check("I", "x-request-timeout bounds the whole request", r.status_code in (503, 504) and took < 600,
+          f"{r.status_code} in {took:.0f} ms with a 300 ms budget")
+    r = client(GW2).post("/v1/chat/completions", json={"model": "auto", "messages": [{"role": "user", "content": "x"}]},
+                         headers={"authorization": f"Bearer {key}", "x-request-timeout": "abc"})
+    check("I", "invalid x-request-timeout -> 400", r.status_code == 400)
+
+    r, _ = chat(GW1, key, f"Define latency. [{run}]", model="auto", nocache=True)
+    trace_id = r.headers.get("x-trace-id", "")
+    found = False
+    for _ in range(20):  # spans are exported in batches
+        time.sleep(0.5)
+        resp = httpx.get(f"http://127.0.0.1:16686/api/traces/{trace_id}", timeout=5, trust_env=False)
+        if resp.status_code == 200 and resp.json().get("data"):
+            ops = sorted({sp["operationName"] for sp in resp.json()["data"][0]["spans"]})
+            found = {"gateway.chat", "rate_limit", "route", "upstream"} <= set(ops)
+            break
+    check("I", "request trace exported to Jaeger with stage spans", found, f"trace {trace_id[:12]}... {ops if found else ''}")
+
+    r, _ = chat(GW1, key, f"My email is jane.doe@example.com, what is my plan? [{run}]")
+    check("I", "PII kept out of the cache by default", r.headers.get("x-gateway-cache") == "skip:pii"
+          and r.headers.get("x-gateway-pii") == "not_cached:EMAIL=1", r.headers.get("x-gateway-pii", ""))
+
+    r, _ = chat(GW1, key, f"route check [{run}]", model="auto", nocache=True)
+    check("I", "Docker router uses the full model (not the backup)", "src=model" in r.headers.get("x-gateway-route", ""),
+          r.headers.get("x-gateway-route", ""))
+
+    clusters = httpx.get("http://127.0.0.1:9901/clusters", timeout=5, trust_env=False).text
+    served = [int(v) for v in re.findall(r"^gateway::[\d.:]+::rq_total::(\d+)$", clusters, re.M)]
+    healthy = clusters.count("health_flags::healthy")
+    check("I", "Envoy spreads traffic over healthy gateway replicas", len(served) >= 2 and min(served) > 0 and healthy >= 2,
+          f"requests per replica {served}, {healthy} healthy")
+
     # ------------------------------------------------------------------ G. Redis outage
     print("\nG. Redis outage (fail-safe design)")
     subprocess.run(["docker", "pause", "deploy-redis-1"], check=True, capture_output=True)
     try:
         lat, codes = [], []
-        for i in range(8):
+        for i in range(12):
             r, ms = chat(GW1, key, f"redis down {i} {run}")
             codes.append(r.status_code)
             lat.append(ms)
-        check("G", "requests keep succeeding with Redis paused", codes == [200] * 8, str(codes))
-        # Up to 3 consecutive failures are needed before switching to local fallbacks, so a
-        # single slow reply under load isn't mistaken for an outage.
-        check("G", "after <= 3 slow requests the gateway switches to local fallbacks", max(lat[3:]) < 100,
-              f"first 3: {', '.join(f'{x:.0f}' for x in lat[:3])} ms, then max {max(lat[3:]):.0f} ms")
+        check("G", "requests keep succeeding with Redis paused", codes == [200] * 12, str(codes))
+        # Each replica needs 3 consecutive failures before switching to local fallbacks (so one
+        # slow reply under load isn't mistaken for an outage); :8080 is 2 replicas behind Envoy.
+        check("G", "after <= 3 slow requests per replica the gateway uses local fallbacks", max(lat[6:]) < 100,
+              f"first 6: {', '.join(f'{x:.0f}' for x in lat[:6])} ms, then max {max(lat[6:]):.0f} ms")
     finally:
         subprocess.run(["docker", "unpause", "deploy-redis-1"], check=True, capture_output=True)
 

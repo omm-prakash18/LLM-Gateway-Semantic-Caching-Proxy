@@ -7,7 +7,7 @@ import pytest
 from redis.exceptions import ConnectionError as RedisConnectionError
 
 from gateway.auth.tenants import RateLimitPolicy, Tenant
-from gateway.ratelimit.limiter import FailoverRateLimiter, LocalRateLimiter, RedisRateLimiter
+from gateway.ratelimit.limiter import Decision, FailoverRateLimiter, LocalRateLimiter, RedisRateLimiter
 from tests.conftest import FakeClock
 
 TENANT = Tenant("t1", limits=RateLimitPolicy(rpm=3, tpm=3000))
@@ -87,28 +87,44 @@ async def test_local_limiter_splits_quota_across_pods(clock):
 class BrokenRedisLimiter(RedisRateLimiter):
     def __init__(self):
         self.calls = 0
+        self.down = True
+        self.inner = LocalRateLimiter()
 
-    async def acquire(self, tenant, est_tokens):
+    async def acquire(self, tenant, est_tokens, requests=1):
         self.calls += 1
-        raise RedisConnectionError("redis is down")
+        if self.down:
+            raise RedisConnectionError("redis is down")
+        decision = await self.inner.acquire(tenant, est_tokens)
+        return Decision(decision.allowed, decision.retry_after_s, decision.remaining_requests,
+                        decision.remaining_tokens, "redis")
 
     async def reconcile(self, tenant, est_tokens, actual_tokens):
         raise RedisConnectionError("redis is down")
 
+    async def ping(self):
+        if self.down:
+            raise RedisConnectionError("redis is down")
+        return True
+
 
 async def test_failover_uses_local_buckets_when_redis_is_down(clock):
     broken = BrokenRedisLimiter()
-    mono = FakeClock(0)
-    limiter = FailoverRateLimiter(broken, LocalRateLimiter(clock=clock), degraded_for_s=5, clock=mono)
+    limiter = FailoverRateLimiter(broken, LocalRateLimiter(clock=clock), probe_interval_s=0.01)
 
     first = await limiter.acquire(TENANT, 1)
     assert first.allowed and first.source == "local"  # a failed call still gets an answer
     for _ in range(4):
         await limiter.acquire(TENANT, 1)
-    assert broken.calls == 3  # degraded after 3 consecutive failures; Redis then skipped
-    mono.advance(6)
+    assert broken.calls == 3 and limiter.degraded  # degraded after 3 consecutive failures
+    await asyncio.sleep(0.05)
     await limiter.acquire(TENANT, 1)
-    assert broken.calls == 4  # after the degraded window, Redis is tried again
+    assert broken.calls == 3  # still down: user requests never probe a dead Redis
+
+    broken.down = False  # Redis comes back; the background PING notices
+    await asyncio.sleep(0.05)
+    assert not limiter.degraded
+    assert (await limiter.acquire(TENANT, 1)).source == "redis"
+    await limiter.aclose()
 
 
 class FlakyRedisLimiter(RedisRateLimiter):

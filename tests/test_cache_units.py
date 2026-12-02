@@ -153,6 +153,9 @@ class DownRedis:
         self.calls += 1
         raise RedisConnectionError("down")
 
+    async def ping(self):
+        raise RedisConnectionError("down")
+
 
 async def test_exact_cache_survives_redis_outage():
     redis = DownRedis()

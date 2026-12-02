@@ -24,6 +24,7 @@ from redis.exceptions import RedisError
 from gateway.auth.tenants import Tenant
 from gateway.errors import GatewayError
 from gateway.ratelimit import scripts
+from gateway.redis_health import RedisHealth
 
 log = logging.getLogger(__name__)
 
@@ -88,6 +89,9 @@ class RedisRateLimiter:
             args=[now_ms, r_rate, r_cap, t_rate, t_cap, max(0, est_tokens), requests],
         )
         return Decision(bool(allowed), int(wait_ms) / 1000, int(rem_r), int(rem_t), "redis")
+
+    async def ping(self) -> object:
+        return await self.redis.ping()
 
     async def give_back(self, tenant: Tenant, requests: int, tokens: int) -> None:
         """Return unused lease capacity to the shared buckets."""
@@ -193,6 +197,9 @@ class LeasingRateLimiter:
     async def reconcile(self, tenant: Tenant, est_tokens: int, actual_tokens: int) -> None:
         await self.inner.reconcile(tenant, est_tokens, actual_tokens)
 
+    async def ping(self) -> object:
+        return await self.inner.ping()
+
     async def release_all(self, tenants: dict[str, Tenant]) -> None:
         for tenant_id in list(self._leases):
             if tenant_id in tenants:
@@ -255,13 +262,13 @@ class LocalRateLimiter:
 
 
 class FailoverRateLimiter:
-    """Redis first. A failed Redis call falls back to local buckets for that request; after
-    ``failures_to_degrade`` consecutive failures the limiter stays on local buckets for
-    ``degraded_for_s`` seconds (so a dead Redis doesn't add a timeout to every request).
+    """Redis first, local buckets when Redis is unavailable (see gateway.redis_health).
 
-    Requiring several consecutive failures matters: under heavy load a single slow reply is
-    common, and treating it as an outage would switch every tenant to per-pod limits for
-    seconds at a time, which breaks the shared-limit guarantee exactly when it matters.
+    One failed call falls back locally for that request only. After ``failures_to_degrade``
+    consecutive failures the limiter stops calling Redis and uses local buckets (limit / pod
+    count) until a background PING shows Redis is back. Requiring several failures matters: under
+    heavy load a single slow reply is normal, and treating it as an outage would switch tenants
+    to per-pod limits exactly when shared limits matter most.
     """
 
     def __init__(
@@ -269,46 +276,39 @@ class FailoverRateLimiter:
         primary: RedisRateLimiter,
         fallback: LocalRateLimiter,
         *,
-        degraded_for_s: float = 5.0,
         failures_to_degrade: int = 3,
-        clock: Callable[[], float] = time.monotonic,
+        probe_interval_s: float = 2.0,
     ) -> None:
         self.primary = primary
         self.fallback = fallback
-        self.degraded_for_s = degraded_for_s
-        self.failures_to_degrade = failures_to_degrade
-        self.clock = clock
-        self._degraded_until = 0.0
-        self._failures = 0
+        self.health = RedisHealth(
+            "rate limiter", primary.ping,
+            failures_to_degrade=failures_to_degrade, probe_interval_s=probe_interval_s,
+        )
 
     @property
     def degraded(self) -> bool:
-        return self.clock() < self._degraded_until
-
-    def _trip(self, exc: Exception) -> None:
-        self._failures += 1
-        if self._failures < self.failures_to_degrade:
-            return
-        if not self.degraded:
-            log.warning("rate limiter: Redis unavailable (%s); using local buckets", exc)
-        self._degraded_until = self.clock() + self.degraded_for_s
+        return self.health.degraded
 
     async def acquire(self, tenant: Tenant, est_tokens: int) -> Decision:
-        if not self.degraded:
+        if not self.health.degraded:
             try:
                 decision = await self.primary.acquire(tenant, est_tokens)
-                self._failures = 0
+                self.health.ok()
                 return decision
             except (RedisError, OSError) as exc:
-                self._trip(exc)
+                self.health.failed(exc)
         return await self.fallback.acquire(tenant, est_tokens)
 
     async def reconcile(self, tenant: Tenant, est_tokens: int, actual_tokens: int) -> None:
-        if not self.degraded:
+        if not self.health.degraded:
             try:
                 await self.primary.reconcile(tenant, est_tokens, actual_tokens)
-                self._failures = 0
+                self.health.ok()
                 return
             except (RedisError, OSError) as exc:
-                self._trip(exc)
+                self.health.failed(exc)
         await self.fallback.reconcile(tenant, est_tokens, actual_tokens)
+
+    async def aclose(self) -> None:
+        await self.health.aclose()
