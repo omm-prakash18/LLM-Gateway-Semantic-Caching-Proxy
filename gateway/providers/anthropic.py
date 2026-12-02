@@ -30,6 +30,7 @@ from typing import Any
 
 import httpx
 import orjson
+from opentelemetry.propagate import inject
 
 from gateway.errors import ProviderError
 from gateway.providers.base import (
@@ -206,9 +207,11 @@ class AnthropicAdapter(ProviderAdapter):
         self, req: ChatCompletionRequest, model: str, *, timeout: float
     ) -> AsyncIterator[ChatCompletionChunk]:
         payload = orjson.dumps(to_anthropic_payload(req, model, self._default_max_tokens))
+        headers = dict(self._headers)
+        inject(headers)  # traceparent: providers that trace (e.g. vLLM) continue the same trace
         try:
             async with self._client.stream(
-                "POST", "messages", content=payload, headers=self._headers, timeout=timeout
+                "POST", "messages", content=payload, headers=headers, timeout=timeout
             ) as resp:
                 if resp.status_code >= 400:
                     raise await provider_error_from_response(self.name, resp)

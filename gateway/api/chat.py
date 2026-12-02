@@ -7,6 +7,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import StreamingResponse
+from opentelemetry.propagate import extract
 
 from gateway.auth.keys import extract_api_key
 from gateway.auth.tenants import ANONYMOUS, Tenant
@@ -72,10 +73,11 @@ async def chat_completions(
     bypass = wants_cache_bypass(request)
     rid = request_id_for(request)
     deadline = deadline_for(request, state.settings.upstream_timeout_s)
+    parent = extract(request.headers)  # join the caller's trace (W3C traceparent)
 
     if not body.stream:
         response, result = await service.complete(
-            body, tenant, bypass_cache=bypass, request_id=rid, deadline=deadline
+            body, tenant, bypass_cache=bypass, request_id=rid, deadline=deadline, trace_parent=parent
         )
         return Response(
             response.model_dump_json(exclude_none=True),
@@ -83,7 +85,9 @@ async def chat_completions(
             headers=result.headers(tenant),
         )
 
-    result = await service.stream(body, tenant, bypass_cache=bypass, request_id=rid, deadline=deadline)
+    result = await service.stream(
+        body, tenant, bypass_cache=bypass, request_id=rid, deadline=deadline, trace_parent=parent
+    )
     return StreamingResponse(
         sse_stream(
             result.first,

@@ -5,6 +5,8 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass, field
 
+from opentelemetry import trace
+
 from gateway.auth.tenants import Tenant
 from gateway.cache.semantic_cache import CacheLookup
 from gateway.providers.base import Target
@@ -28,6 +30,7 @@ class RequestContext:
     attempts: list[Attempt] = field(default_factory=list)
     upstream_wait_s: float = 0.0
     first_ready: float | None = None  # perf_counter when the first chunk was ready to send
+    span: trace.Span = field(default_factory=lambda: trace.INVALID_SPAN)  # root span of the request
 
     @property
     def cache_status(self) -> str:

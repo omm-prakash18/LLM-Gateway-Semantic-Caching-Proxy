@@ -21,6 +21,10 @@ from collections.abc import AsyncIterator, Coroutine
 from dataclasses import dataclass, field
 from typing import Any
 
+from opentelemetry import context as otel_context
+from opentelemetry import trace
+from opentelemetry.trace import Status, StatusCode
+
 from gateway.auth.tenants import ConfigStore, Tenant
 from gateway.cache.replay import aiter_chunks, response_to_chunks
 from gateway.cache.semantic_cache import CacheLookup, SemanticCache
@@ -34,6 +38,7 @@ from gateway.router.router import RouteDecision, SemanticRouter, is_routed
 from gateway.schemas import ChatCompletionChunk, ChatCompletionRequest, ChatCompletionResponse, Usage
 from gateway.streaming.sse import StreamCollector
 from gateway.telemetry.recorder import RequestContext, Telemetry
+from gateway.telemetry.tracing import trace_id_hex
 from gateway.tokens import estimate_prompt_tokens
 
 log = logging.getLogger(__name__)
@@ -53,11 +58,14 @@ class StreamResult:
     route: RouteDecision | None = None
     request_id: str | None = None
     overhead_ms: float | None = None
+    trace_id: str | None = None
 
     def headers(self, tenant: Tenant) -> dict[str, str]:
         h = self.rate_limit.headers(tenant) if self.rate_limit else {}
         if self.request_id:
             h["x-request-id"] = self.request_id
+        if self.trace_id is not None:
+            h["x-trace-id"] = self.trace_id
         if self.overhead_ms is not None:
             h["x-gateway-overhead-ms"] = f"{self.overhead_ms:.2f}"
         if self.target:
@@ -85,6 +93,7 @@ class ChatService:
         cache: SemanticCache | None = None,
         router: SemanticRouter | None = None,
         telemetry: Telemetry | None = None,
+        tracer: trace.Tracer | None = None,
     ) -> None:
         self.settings = settings
         self.registry = registry
@@ -94,6 +103,7 @@ class ChatService:
         self.cache = cache
         self.router = router
         self.telemetry = telemetry
+        self.tracer = tracer or trace.NoOpTracer()
         self._background: set[asyncio.Task[Any]] = set()
 
     # -- public API -----------------------------------------------------------------------------
@@ -105,16 +115,35 @@ class ChatService:
         bypass_cache: bool = False,
         request_id: str | None = None,
         deadline: float | None = None,
+        trace_parent: otel_context.Context | None = None,
     ) -> StreamResult:
         ctx = RequestContext(request_id or uuid.uuid4().hex, tenant, req)
+        ctx.span = self.tracer.start_span(
+            "gateway.chat",
+            context=trace_parent,
+            kind=trace.SpanKind.SERVER,
+            attributes={
+                "gateway.request_id": ctx.request_id,
+                "gateway.tenant": tenant.id,
+                "gen_ai.request.model": req.model,
+                "gateway.stream": req.stream,
+            },
+        )
+        parent = trace.set_span_in_context(ctx.span)
         try:
-            decision, est_tokens = await self._admit(req, tenant)
+            with self.tracer.start_as_current_span("rate_limit", context=parent) as span:
+                decision, est_tokens = await self._admit(req, tenant)
+                span.set_attribute("ratelimit.remaining_requests", decision.remaining_requests)
         except GatewayError as exc:
             self._finish(ctx, None, str(exc.status_code))
             raise
 
         if self.cache is not None:
-            ctx.lookup = await self.cache.lookup(tenant, req, bypass=bypass_cache)
+            with self.tracer.start_as_current_span("cache.lookup", context=parent) as span:
+                ctx.lookup = await self.cache.lookup(tenant, req, bypass=bypass_cache)
+                span.set_attribute("cache.status", ctx.lookup.header())
+                if ctx.lookup.similarity is not None:
+                    span.set_attribute("cache.similarity", ctx.lookup.similarity)
             if ctx.lookup.hit and ctx.lookup.response is not None:
                 self._spawn(self.limiter.reconcile(tenant, est_tokens, 0))  # served for free
                 self._spawn(self.cache.promote(tenant, ctx.lookup))
@@ -123,7 +152,7 @@ class ChatService:
                 rest = self._finish_after(aiter_chunks(chunks[1:]), ctx)
                 return StreamResult(
                     chunks[0], rest, None, decision, [], ctx.lookup, None, ctx.request_id,
-                    ctx.overhead_s * 1000,
+                    ctx.overhead_s * 1000, trace_id_hex(ctx.span),
                 )
 
         try:
@@ -131,11 +160,22 @@ class ChatService:
                 if self.router is None:
                     raise InvalidRequestError("model routing ('auto') is disabled on this gateway")
                 embedding = ctx.lookup.embedding if ctx.lookup else None
-                ctx.route = await self.router.route(tenant, req, embedding)
+                with self.tracer.start_as_current_span("route", context=parent) as span:
+                    ctx.route = await self.router.route(tenant, req, embedding)
+                    span.set_attribute("route.tier", ctx.route.tier)
+                    span.set_attribute("route.source", ctx.route.source)
+                    if ctx.route.score is not None:
+                        span.set_attribute("route.score", ctx.route.score)
                 chain = ctx.route.chain
             else:
                 chain = self.chain_for(req)
-            call = await self.caller.stream(chain, req, priority=tenant.priority, deadline=deadline)
+            # Current span during the call, so adapters forward it (traceparent) to providers.
+            with self.tracer.start_as_current_span("upstream", context=parent) as span:
+                call = await self.caller.stream(chain, req, priority=tenant.priority, deadline=deadline)
+                span.set_attribute("upstream.target", str(call.target))
+                for a in call.attempts:
+                    span.add_event("attempt", {"target": a.target, "outcome": a.outcome,
+                                               "elapsed_ms": round(a.elapsed_s * 1000, 3)})
         except BaseException as exc:
             # Nothing was generated: give the reserved tokens back (the request slot stays used).
             self._spawn(self.limiter.reconcile(tenant, est_tokens, 0))
@@ -147,7 +187,7 @@ class ChatService:
         rest = self._settle(call.first, call.rest, tenant, est_tokens, ctx)
         return StreamResult(
             call.first, rest, call.target, decision, call.attempts, ctx.lookup, ctx.route, ctx.request_id,
-            ctx.overhead_s * 1000,
+            ctx.overhead_s * 1000, trace_id_hex(ctx.span),
         )
 
     async def complete(
@@ -158,9 +198,11 @@ class ChatService:
         bypass_cache: bool = False,
         request_id: str | None = None,
         deadline: float | None = None,
+        trace_parent: otel_context.Context | None = None,
     ) -> tuple[ChatCompletionResponse, StreamResult]:
         result = await self.stream(
-            req, tenant, bypass_cache=bypass_cache, request_id=request_id, deadline=deadline
+            req, tenant, bypass_cache=bypass_cache, request_id=request_id, deadline=deadline,
+            trace_parent=trace_parent,
         )
         collector = StreamCollector()
         if result.first is not None:
@@ -258,6 +300,17 @@ class ChatService:
             self._finish(ctx, None, status)
 
     def _finish(self, ctx: RequestContext, usage: Usage | None, status: str) -> None:
+        span = ctx.span
+        span.set_attribute("gateway.status", status)
+        span.set_attribute("gateway.cache_status", ctx.cache_status)
+        if ctx.target is not None:
+            span.set_attribute("gateway.served_by", str(ctx.target))
+        if usage is not None:
+            span.set_attribute("gen_ai.usage.input_tokens", usage.prompt_tokens)
+            span.set_attribute("gen_ai.usage.output_tokens", usage.completion_tokens)
+        if status not in ("ok", "client_disconnect"):
+            span.set_status(Status(StatusCode.ERROR, status))
+        span.end()
         if self.telemetry is None:
             return
         try:

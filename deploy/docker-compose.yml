@@ -63,6 +63,7 @@ services:
       GW_EMBEDDING_BASE_URL: http://embeddings:8081/v1
       # Must name the model the embedding service really runs: router models are matched to it.
       GW_EMBEDDING_MODEL: hashing
+      GW_OTEL_ENDPOINT: http://jaeger:4318/v1/traces
       GW_CACHE_EMBED_TIMEOUT_MS: "25"
       GW_DATABASE_URL: postgresql://gateway:gateway@postgres:5432/gateway
     depends_on:
@@ -126,3 +127,10 @@ services:
       - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
     ports: ["3000:3000"]
     depends_on: [prometheus]
+
+  jaeger:
+    # Trace viewer (OpenTelemetry/OTLP). UI: http://localhost:16686
+    image: jaegertracing/all-in-one:1.62.0
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+    ports: ["16686:16686", "4318:4318"]

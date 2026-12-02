@@ -110,6 +110,9 @@ class Settings(BaseSettings):
     config_reload_interval_s: float = 60.0
 
     # --- telemetry -------------------------------------------------------------------------
+    otel_endpoint: str | None = None  # OTLP/HTTP traces endpoint, e.g. http://jaeger:4318/v1/traces
+    otel_service_name: str = "llm-gateway"
+    otel_sample_ratio: float = 1.0
     pricing_path: str = "config/pricing.toml"
     usage_stream: str = "usage-events"
     metrics_max_tenants: int = 100

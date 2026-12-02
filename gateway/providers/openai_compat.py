@@ -10,6 +10,7 @@ from collections.abc import AsyncIterator
 
 import httpx
 import orjson
+from opentelemetry.propagate import inject
 
 from gateway.providers.base import (
     ProviderAdapter,
@@ -49,9 +50,11 @@ class OpenAICompatibleAdapter(ProviderAdapter):
         self, req: ChatCompletionRequest, model: str, *, timeout: float
     ) -> AsyncIterator[ChatCompletionChunk]:
         payload = orjson.dumps(self.build_payload(req, model))
+        headers = dict(self._headers)
+        inject(headers)  # traceparent: providers that trace (e.g. vLLM) continue the same trace
         try:
             async with self._client.stream(
-                "POST", "chat/completions", content=payload, headers=self._headers, timeout=timeout
+                "POST", "chat/completions", content=payload, headers=headers, timeout=timeout
             ) as resp:
                 if resp.status_code >= 400:
                     raise await provider_error_from_response(self.name, resp)

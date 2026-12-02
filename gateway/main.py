@@ -14,6 +14,7 @@ import httpx
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from opentelemetry.sdk.trace import TracerProvider
 from redis.asyncio import BlockingConnectionPool, Redis
 
 from gateway.api import chat, meta
@@ -38,6 +39,7 @@ from gateway.service import ChatService
 from gateway.telemetry.metrics import Metrics
 from gateway.telemetry.pricing import PriceBook
 from gateway.telemetry.recorder import Telemetry
+from gateway.telemetry.tracing import build_tracing
 from gateway.telemetry.usage import NullSink, RedisStreamSink
 
 log = logging.getLogger(__name__)
@@ -58,6 +60,7 @@ class GatewayState:
     router: SemanticRouter | None = None
     cache_redis: Redis | None = None
     telemetry: Telemetry | None = None
+    tracer_provider: TracerProvider | None = None
 
 
 def build_embedder(settings: Settings) -> Embedder:
@@ -218,7 +221,10 @@ def build_state(
         RedisStreamSink(redis, stream=settings.usage_stream) if redis is not None else NullSink(),
     )
     metrics.usage_dropped.set_function(lambda: float(getattr(telemetry.sink, "dropped", 0)))
-    service = ChatService(settings, registry, config_store, limiter, caller, cache, router, telemetry)
+    tracer, tracer_provider = build_tracing(settings)
+    service = ChatService(
+        settings, registry, config_store, limiter, caller, cache, router, telemetry, tracer
+    )
     authenticator = Authenticator(config_store, ttl_s=settings.auth_cache_ttl_s)
 
     if isinstance(config_store, PostgresConfigStore):
@@ -247,6 +253,7 @@ def build_state(
         cache=cache,
         router=router,
         telemetry=telemetry,
+        tracer_provider=tracer_provider,
     )
 
 
@@ -280,6 +287,8 @@ def create_app(
             await state.config_store.stop()
             if state.config_store.redis is not None:
                 await state.config_store.redis.aclose()
+        if state.tracer_provider is not None:
+            state.tracer_provider.shutdown()  # flush buffered spans
         if state.cache_redis is not None:
             await state.cache_redis.aclose()
         if state.redis is not None:
