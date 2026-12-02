@@ -10,6 +10,7 @@ Three implementations behind one interface:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
 import time
@@ -79,13 +80,24 @@ class RedisRateLimiter:
         tag = "{" + tenant.id + "}"
         return f"{self.prefix}:{tag}:rpm", f"{self.prefix}:{tag}:tpm"
 
-    async def acquire(self, tenant: Tenant, est_tokens: int) -> Decision:
+    async def acquire(self, tenant: Tenant, est_tokens: int, requests: int = 1) -> Decision:
         r_rate, r_cap, t_rate, t_cap = _rates(tenant)
         now_ms = int(self.clock() * 1000)
         allowed, wait_ms, rem_r, rem_t = await self._take(
-            keys=self._keys(tenant), args=[now_ms, r_rate, r_cap, t_rate, t_cap, max(0, est_tokens)]
+            keys=self._keys(tenant),
+            args=[now_ms, r_rate, r_cap, t_rate, t_cap, max(0, est_tokens), requests],
         )
         return Decision(bool(allowed), int(wait_ms) / 1000, int(rem_r), int(rem_t), "redis")
+
+    async def give_back(self, tenant: Tenant, requests: int, tokens: int) -> None:
+        """Return unused lease capacity to the shared buckets."""
+        r_rate, r_cap, t_rate, t_cap = _rates(tenant)
+        now_ms = int(self.clock() * 1000)
+        rpm_key, tpm_key = self._keys(tenant)
+        if requests > 0:
+            await self._adjust(keys=[rpm_key], args=[now_ms, r_rate, r_cap, requests])
+        if tokens > 0:
+            await self._adjust(keys=[tpm_key], args=[now_ms, t_rate, t_cap, tokens])
 
     async def reconcile(self, tenant: Tenant, est_tokens: int, actual_tokens: int) -> None:
         delta = est_tokens - actual_tokens
@@ -95,6 +107,96 @@ class RedisRateLimiter:
         await self._adjust(
             keys=[self._keys(tenant)[1]], args=[int(self.clock() * 1000), t_rate, t_cap, delta]
         )
+
+
+class Lease:
+    __slots__ = ("requests", "tokens", "expires", "remaining_requests", "remaining_tokens")
+
+    def __init__(self, requests: int, tokens: int, expires: float, decision: Decision) -> None:
+        self.requests = requests
+        self.tokens = tokens
+        self.expires = expires
+        self.remaining_requests = decision.remaining_requests
+        self.remaining_tokens = decision.remaining_tokens
+
+
+class LeasingRateLimiter:
+    """Per-pod leases for high-traffic tenants: one Redis call per lease instead of per request.
+
+    For tenants at or above ``min_rpm``, a pod takes ``lease_fraction`` of the tenant's capacity
+    (requests and tokens) from the shared Redis buckets in one atomic call and serves requests from
+    it locally until it runs out or ``lease_ttl_s`` passes. Unused capacity is handed back. The
+    global limit still holds exactly, because leases are taken OUT of the shared bucket; the cost
+    is that capacity parked in one pod's lease is briefly unavailable to other pods.
+
+    Smaller tenants keep an exact Redis check per request, where precision matters most.
+    """
+
+    def __init__(
+        self,
+        inner: RedisRateLimiter,
+        *,
+        min_rpm: int = 6_000,
+        lease_fraction: float = 0.05,
+        lease_ttl_s: float = 1.0,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.inner = inner
+        self.min_rpm = min_rpm
+        self.lease_fraction = lease_fraction
+        self.lease_ttl_s = lease_ttl_s
+        self.clock = clock
+        self._leases: dict[str, Lease] = {}
+        self._locks: dict[str, asyncio.Lock] = {}
+        self.redis_calls = 0
+
+    async def acquire(self, tenant: Tenant, est_tokens: int) -> Decision:
+        if tenant.limits.rpm < self.min_rpm:
+            self.redis_calls += 1
+            return await self.inner.acquire(tenant, est_tokens)
+        if (decision := self._take_local(tenant.id, est_tokens)) is not None:
+            return decision
+        lock = self._locks.setdefault(tenant.id, asyncio.Lock())
+        async with lock:  # one refresh per tenant at a time; others wait and reuse it
+            if (decision := self._take_local(tenant.id, est_tokens)) is not None:
+                return decision
+            await self._release(tenant)
+            lim = tenant.limits
+            lease_requests = max(2, int(lim.request_capacity * self.lease_fraction))
+            lease_tokens = max(est_tokens, int(lim.token_capacity * self.lease_fraction))
+            self.redis_calls += 1
+            decision = await self.inner.acquire(tenant, lease_tokens, requests=lease_requests)
+            if not decision.allowed:
+                # Near the limit a whole lease doesn't fit: fall back to an exact single check.
+                self.redis_calls += 1
+                return await self.inner.acquire(tenant, est_tokens)
+            self._leases[tenant.id] = Lease(
+                lease_requests - 1, lease_tokens - est_tokens, self.clock() + self.lease_ttl_s, decision
+            )
+            return decision
+
+    def _take_local(self, tenant_id: str, est_tokens: int) -> Decision | None:
+        lease = self._leases.get(tenant_id)
+        if lease is None or lease.expires <= self.clock() or lease.requests < 1 or lease.tokens < est_tokens:
+            return None
+        lease.requests -= 1
+        lease.tokens -= est_tokens
+        return Decision(True, 0.0, lease.remaining_requests + lease.requests,
+                        lease.remaining_tokens + lease.tokens, "lease")
+
+    async def _release(self, tenant: Tenant) -> None:
+        lease = self._leases.pop(tenant.id, None)
+        if lease is not None and (lease.requests > 0 or lease.tokens > 0):
+            self.redis_calls += 1
+            await self.inner.give_back(tenant, lease.requests, lease.tokens)
+
+    async def reconcile(self, tenant: Tenant, est_tokens: int, actual_tokens: int) -> None:
+        await self.inner.reconcile(tenant, est_tokens, actual_tokens)
+
+    async def release_all(self, tenants: dict[str, Tenant]) -> None:
+        for tenant_id in list(self._leases):
+            if tenant_id in tenants:
+                await self._release(tenants[tenant_id])
 
 
 class _Bucket:

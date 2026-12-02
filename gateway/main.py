@@ -31,7 +31,13 @@ from gateway.config import Settings, get_settings
 from gateway.errors import GatewayError
 from gateway.providers.registry import ProviderRegistry
 from gateway.providers.vllm_pool import VLLMPoolAdapter
-from gateway.ratelimit.limiter import FailoverRateLimiter, LocalRateLimiter, RateLimiter, RedisRateLimiter
+from gateway.ratelimit.limiter import (
+    FailoverRateLimiter,
+    LeasingRateLimiter,
+    LocalRateLimiter,
+    RateLimiter,
+    RedisRateLimiter,
+)
 from gateway.resilience.circuit_breaker import BreakerConfig, BreakerRegistry
 from gateway.resilience.fallback import ResilienceConfig, ResilientCaller
 from gateway.resilience.retry import RetryBudget
@@ -124,6 +130,13 @@ async def init_cache(cache: SemanticCache | None) -> None:
         cache.vectors = InMemoryVectorStore()
 
 
+def _shared_limiter(settings: Settings, redis: Redis) -> RedisRateLimiter | LeasingRateLimiter:
+    exact = RedisRateLimiter(redis)
+    if settings.ratelimit_lease_min_rpm <= 0:
+        return exact
+    return LeasingRateLimiter(exact, min_rpm=settings.ratelimit_lease_min_rpm)
+
+
 def build_router(
     settings: Settings,
     registry: ProviderRegistry,
@@ -182,7 +195,7 @@ def build_state(
 
     local = LocalRateLimiter(divisor=settings.gateway_pods)
     limiter: RateLimiter = (
-        FailoverRateLimiter(RedisRateLimiter(redis), local) if redis is not None else local
+        FailoverRateLimiter(_shared_limiter(settings, redis), local) if redis is not None else local
     )
 
     breakers = BreakerRegistry(

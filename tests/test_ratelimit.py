@@ -130,3 +130,49 @@ async def test_single_transient_failure_does_not_switch_to_local_limits(clock):
     await limiter.acquire(TENANT, 1)
     second = await limiter.acquire(TENANT, 1)
     assert not limiter.degraded and second.source == "redis"
+
+
+# ------------------------------------------------------------------------------ per-pod leases
+
+from gateway.ratelimit.limiter import LeasingRateLimiter  # noqa: E402
+
+HOT = Tenant("hot", limits=RateLimitPolicy(rpm=12_000, tpm=12_000_000))  # 200 req/s
+
+
+async def test_hot_tenant_uses_one_redis_call_per_lease(clock):
+    leasing = LeasingRateLimiter(RedisRateLimiter(fakeredis.FakeAsyncRedis(), clock=clock), min_rpm=6_000)
+    decisions = [await leasing.acquire(HOT, 100) for _ in range(500)]
+    assert all(d.allowed for d in decisions)
+    # lease = 5% of 12,000 = 600 requests: 500 requests fit in a single Redis call
+    assert leasing.redis_calls == 1
+    assert {d.source for d in decisions} == {"redis", "lease"}
+
+
+async def test_small_tenants_stay_exact(clock):
+    leasing = LeasingRateLimiter(RedisRateLimiter(fakeredis.FakeAsyncRedis(), clock=clock), min_rpm=6_000)
+    results = [(await leasing.acquire(TENANT, 10)).allowed for _ in range(4)]
+    assert results == [True, True, True, False]
+    assert leasing.redis_calls == 4
+
+
+async def test_leases_never_let_two_pods_exceed_the_global_limit(clock):
+    server = fakeredis.FakeServer()
+    tenant = Tenant("hot2", limits=RateLimitPolicy(rpm=6_000, tpm=100_000_000))  # capacity 6,000
+    pods = [LeasingRateLimiter(RedisRateLimiter(fakeredis.FakeAsyncRedis(server=server), clock=clock),
+                               min_rpm=1_000) for _ in range(2)]
+    allowed = 0
+    for i in range(8_000):  # clock is frozen: no refill, so at most 6,000 can ever be allowed
+        allowed += (await pods[i % 2].acquire(tenant, 1)).allowed
+    assert 6_000 - 2 * 300 <= allowed <= 6_000  # at most one lease (5%) per pod left stranded
+
+
+async def test_unused_lease_capacity_is_returned(clock):
+    mono = FakeClock(0)
+    redis_limiter = RedisRateLimiter(fakeredis.FakeAsyncRedis(), clock=clock)
+    leasing = LeasingRateLimiter(redis_limiter, min_rpm=6_000, lease_ttl_s=1.0, clock=mono)
+    await leasing.acquire(HOT, 100)  # takes a 600-request lease, uses 1
+    mono.advance(2)  # lease expired with 599 unused
+    await leasing.acquire(HOT, 100)  # refresh: gives the 599 back, takes a new lease
+    exact = await redis_limiter.acquire(HOT, 0)
+    # 12,000 - 1 (first lease, 599 of 600 returned) - 600 (current lease) - 1 (this check) = 11,398
+    assert exact.remaining_requests == 11_398

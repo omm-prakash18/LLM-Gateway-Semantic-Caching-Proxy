@@ -16,6 +16,7 @@ local now = tonumber(ARGV[1])
 local r_rate, r_cap = tonumber(ARGV[2]), tonumber(ARGV[3])
 local t_rate, t_cap = tonumber(ARGV[4]), tonumber(ARGV[5])
 local cost = math.min(tonumber(ARGV[6]), t_cap)
+local rcost = math.min(tonumber(ARGV[7] or 1), r_cap)  -- >1 when a pod takes a lease
 
 local function load(key, rate, cap)
   local v = redis.call('HMGET', key, 't', 'ts')
@@ -29,12 +30,12 @@ local r = load(KEYS[1], r_rate, r_cap)
 local t = load(KEYS[2], t_rate, t_cap)
 
 local wait = 0
-if r < 1 then wait = math.max(wait, (1 - r) / r_rate) end
+if r < rcost then wait = math.max(wait, (rcost - r) / r_rate) end
 if t < cost then wait = math.max(wait, (cost - t) / t_rate) end
 
 local allowed = 0
 if wait == 0 then
-  r = r - 1
+  r = r - rcost
   t = t - cost
   allowed = 1
 end

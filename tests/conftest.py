@@ -37,6 +37,7 @@ def settings() -> Settings:
         sse_ping_interval_s=15,
         vector_store="memory",  # fakeredis has no RediSearch
         cache_embed_timeout_ms=200,  # generous: Windows timer resolution is ~15 ms
+        ratelimit_lease_min_rpm=0,  # exact per-request limits here; leasing has its own tests
     )
 
 

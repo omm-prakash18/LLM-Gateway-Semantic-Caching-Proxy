@@ -73,6 +73,9 @@ class Settings(BaseSettings):
     # Completion tokens assumed for admission when the request sets no max_tokens;
     # corrected after the response using real usage.
     completion_tokens_estimate: int = 512
+    # Tenants at or above this many requests/min get per-pod leases (one Redis call per lease of
+    # 5% of their capacity instead of one per request). 0 disables leasing.
+    ratelimit_lease_min_rpm: int = 6_000
 
     # --- resilience ------------------------------------------------------------------------
     max_attempts: int = 3
