@@ -13,11 +13,13 @@ from pathlib import Path
 import httpx
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
 from opentelemetry.sdk.trace import TracerProvider
 from redis.asyncio import BlockingConnectionPool, Redis
+from starlette.types import Scope
 
-from gateway.api import chat, meta
+from gateway.api import chat, explain, meta
 from gateway.auth.keys import Authenticator
 from gateway.auth.pg_store import PostgresConfigStore
 from gateway.auth.tenants import ConfigStore, StaticConfigStore
@@ -51,6 +53,25 @@ from gateway.telemetry.tracing import build_tracing
 from gateway.telemetry.usage import NullSink, RedisStreamSink
 
 log = logging.getLogger(__name__)
+
+UI_DIR = Path(__file__).parent / "ui"
+# The page loads only its own files (plus Google Fonts) and talks only to this gateway.
+UI_CSP = (
+    "default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; "
+    "font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; "
+    "frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+)
+
+
+class UIStaticFiles(StaticFiles):
+    """Static files for the web UI, with security headers on every response."""
+
+    async def get_response(self, path: str, scope: Scope):
+        response = await super().get_response(path, scope)
+        response.headers.setdefault("Content-Security-Policy", UI_CSP)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        return response
 
 
 @dataclass
@@ -370,6 +391,15 @@ def create_app(
 
     app.include_router(meta.router)
     app.include_router(chat.router)
+    app.include_router(explain.router)
+
+    if settings.ui_enabled and UI_DIR.is_dir():
+        app.mount("/ui", UIStaticFiles(directory=UI_DIR, html=True), name="ui")
+
+        @app.get("/", include_in_schema=False)
+        async def root() -> RedirectResponse:
+            return RedirectResponse("/ui/")
+
     return app
 
 

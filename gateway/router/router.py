@@ -190,14 +190,30 @@ class SemanticRouter:
     def _chain_from(self, tier: str) -> list[Target]:
         chain: list[Target] = []
         for t in TIERS[TIERS.index(tier):]:
-            for name in self.cfg.tiers.get(t, []):
-                try:
-                    target = self.registry.resolve(name)
-                except ModelNotFoundError:
-                    continue  # provider not configured in this deployment
-                if target.provider in self.registry.adapters and target not in chain:
+            for target in self._tier_targets(t):
+                if target not in chain:
                     chain.append(target)
         return chain
+
+    def _tier_targets(self, tier: str) -> list[Target]:
+        """The tier's configured targets whose provider this deployment actually has."""
+        targets: list[Target] = []
+        for name in self.cfg.tiers.get(tier, []):
+            try:
+                target = self.registry.resolve(name)
+            except ModelNotFoundError:
+                continue  # provider not configured in this deployment
+            if target.provider in self.registry.adapters:
+                targets.append(target)
+        return targets
+
+    def describe(self) -> dict:
+        """Thresholds and per-tier targets as this pod sees them (for /v1/explain)."""
+        return {
+            "small_threshold": self.cfg.small_threshold,
+            "frontier_threshold": self.cfg.frontier_threshold,
+            "tiers": {t: [str(x) for x in self._tier_targets(t)] for t in TIERS},
+        }
 
 
 def model_slug(embedder_id: str) -> str:

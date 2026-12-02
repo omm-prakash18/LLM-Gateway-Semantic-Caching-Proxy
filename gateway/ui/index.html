@@ -1,0 +1,289 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Switchyard · LLM gateway</title>
+<meta name="description" content="An OpenAI-compatible LLM gateway with a semantic cache and a complexity router.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@500;600;700&amp;family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap">
+<link rel="stylesheet" href="assets/app.css">
+<script src="assets/vendor/three.min.js" defer></script>
+<script src="assets/app.js" defer></script>
+</head>
+<body>
+
+<header class="site-header">
+  <nav class="container nav" aria-label="Primary">
+    <a class="brand" href="#top">
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M2 12h7M9 12c4.5 0 5-7 13-7M9 12h13M9 12c4.5 0 5 7 13 7" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle class="brand-dot" cx="9" cy="12" r="3"/></svg>
+      <span>Switchyard</span>
+    </a>
+    <div class="nav-links">
+      <a href="#how">How it works</a>
+      <a href="#route">Router</a>
+      <a href="#reliability">Reliability</a>
+      <a href="#start">Quickstart</a>
+    </div>
+    <a class="btn btn-light btn-small" href="#route">Try it live</a>
+  </nav>
+</header>
+
+<main>
+<section id="top" class="hero" data-hero>
+  <div class="container hero-copy" data-hero-copy>
+    <p class="status-chip" id="gw-ready" role="status"><span class="status-dot" aria-hidden="true"></span><span class="status-text">Checking gateway…</span></p>
+    <h1 class="display"><span>Every prompt.</span><span class="dim">The right model.</span></h1>
+    <p class="lede">Switchyard sits between your services and every model provider. It answers repeat questions from a semantic cache and sends everything else to the cheapest model that can handle it.</p>
+    <div class="hero-actions">
+      <a class="btn btn-accent" href="#start">Get started</a>
+      <a class="link-arrow" href="#route">Try the live router<svg width="8" height="14" viewBox="0 0 8 14" fill="none" aria-hidden="true"><path d="M1 1l6 6-6 6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></a>
+    </div>
+  </div>
+  <div class="stage" data-stage data-speed="-0.06">
+    <div class="stage-fallback" data-stage-fallback aria-hidden="true"><span></span><span></span><span></span></div>
+    <canvas data-stage-canvas role="img" aria-label="The gateway drawn as three nested metal rings, with requests streaming in from the left and splitting out to model tiers."></canvas>
+  </div>
+</section>
+
+<section class="targets" aria-label="Design targets">
+  <div class="container">
+    <div class="panel-grid targets-grid" data-stagger>
+      <div class="target"><p class="target-value"><span class="sym">≥</span>2,500<span class="unit">RPS</span></p><p class="target-label">Throughput per region, scaling out as gateway pods are added.</p></div>
+      <div class="target"><p class="target-value"><span class="sym">&lt;</span>15<span class="unit">ms</span></p><p class="target-label">p99 overhead the gateway adds on a cache miss.</p></div>
+      <div class="target"><p class="target-value"><span class="sym">≤</span>10<span class="unit">ms</span></p><p class="target-label">p95 to answer a repeat question from the semantic cache.</p></div>
+      <div class="target"><p class="target-value accent"><span class="sym">≥</span>40%</p><p class="target-label">Lower token spend than sending every call to a frontier model.</p></div>
+    </div>
+    <p class="footnote">Design targets from the architecture spec, not benchmark results.</p>
+  </div>
+</section>
+
+<section class="statement" aria-label="What the gateway does">
+  <div class="statement-row"><p class="statement-line l1" data-drift="0.16">Cache what repeats.</p></div>
+  <div class="statement-row"><p class="statement-line l2" data-drift="-0.12">Route the rest.</p></div>
+  <div class="statement-row"><p class="statement-line l3" data-drift="0.09">Fail over, not out.</p></div>
+</section>
+
+<section id="how" class="section section-light">
+  <div class="container stack">
+    <div class="section-head" data-reveal>
+      <p class="eyebrow">How it works</p>
+      <h2 class="h2"><span>One request.</span><span class="dim">Six stops.</span></h2>
+      <p class="section-lede">Every call takes the same path through the gateway. A cache hit ends the trip at stop three.</p>
+    </div>
+    <ol class="panel-grid steps" data-stagger>
+      <li class="step"><span class="step-num">01</span><h3 class="h3">Authenticate</h3><p>A gateway key identifies the tenant. Keys and tenants live in Postgres.</p></li>
+      <li class="step"><span class="step-num">02</span><h3 class="h3">Rate-limit</h3><p>Token buckets for requests and tokens per minute, enforced atomically in Redis.</p></li>
+      <li class="step step-key"><div class="step-top"><span class="step-num">03</span><span class="step-tag">Hits exit here</span></div><h3 class="h3">Check the cache</h3><p>The prompt is embedded and matched in Redis Vector Search. A close enough match returns at once.</p></li>
+      <li class="step"><span class="step-num">04</span><h3 class="h3">Route</h3><p>A classifier scores complexity from 0 to 1 and picks the small, medium or frontier tier.</p></li>
+      <li class="step"><span class="step-num">05</span><h3 class="h3">Call a provider</h3><p>OpenAI, Anthropic or your own vLLM, behind circuit breakers with automatic fallback.</p></li>
+      <li class="step"><span class="step-num">06</span><h3 class="h3">Stream back</h3><p>Every provider's stream returns in one OpenAI-compatible format, and usage is metered.</p></li>
+    </ol>
+  </div>
+</section>
+
+<section id="route" class="section section-dark">
+  <div class="container stack">
+    <div class="section-head" data-reveal>
+      <p class="eyebrow">Live router</p>
+      <h2 class="h2">See where a prompt goes.</h2>
+      <p class="section-lede">Type a prompt and this gateway runs its real cache lookup and router on it, without calling a model. Send it for real, and the same prompt comes back from the cache.</p>
+    </div>
+
+    <div class="router">
+      <form class="router-input" id="gw-form" autocomplete="off">
+        <div class="field">
+          <label class="field-label" for="gw-prompt">Prompt</label>
+          <textarea id="gw-prompt" class="prompt" rows="5" maxlength="4000" placeholder="Ask anything…">What is your refund policy?</textarea>
+        </div>
+        <div class="field">
+          <p class="field-label" id="gw-examples-label">Examples</p>
+          <div class="examples" role="group" aria-labelledby="gw-examples-label">
+            <button type="button" class="chip" data-prompt="What is your refund policy?">Refund policy</button>
+            <button type="button" class="chip" data-prompt="Translate &quot;good morning, see you soon&quot; into Spanish.">Translate a phrase</button>
+            <button type="button" class="chip" data-prompt="Summarize this support ticket in three bullet points and draft a short reply to the customer.">Summarize a ticket</button>
+            <button type="button" class="chip" data-prompt="Design a multi-region failover plan for our Postgres cluster and explain the trade-offs step by step.">Plan a failover</button>
+          </div>
+        </div>
+        <div class="field">
+          <label class="field-label" for="gw-key">Gateway key</label>
+          <input id="gw-key" class="key" type="password" spellcheck="false" placeholder="sk-gw-…">
+          <p class="field-hint">Kept in this browser tab only. For local development, use a key from config/seed.toml.</p>
+        </div>
+        <div class="router-actions">
+          <button type="submit" class="btn btn-light" id="gw-send">Send for real</button>
+          <p class="field-hint">Explaining is free. Sending calls the model and stores the answer, so asking again is a cache hit.</p>
+        </div>
+      </form>
+
+      <div class="router-output">
+        <p class="router-status" id="gw-status" role="status" aria-live="polite">Connecting to the gateway…</p>
+
+        <div class="stage-row">
+          <div class="stage-head">
+            <div class="stage-title"><span class="badge">1</span><span>Semantic cache</span></div>
+            <span class="pill" id="gw-cache-pill">—</span>
+          </div>
+          <div class="meter"><div class="meter-fill" id="gw-sim-fill"></div><div class="meter-mark" id="gw-sim-mark"></div></div>
+          <div class="meter-legend"><span id="gw-sim-text">similarity —</span><span id="gw-threshold-text">hit at —</span></div>
+        </div>
+
+        <div class="stage-row" id="gw-score-stage">
+          <div class="stage-head">
+            <div class="stage-title"><span class="badge">2</span><span>Complexity score</span></div>
+            <span class="mono-value" id="gw-score-text">—</span>
+          </div>
+          <div class="zones">
+            <div class="zone zone-small" id="gw-zone-small"></div>
+            <div class="zone zone-medium" id="gw-zone-medium"></div>
+            <div class="zone zone-frontier" id="gw-zone-frontier"></div>
+            <div class="score-marker" id="gw-score-marker" hidden></div>
+          </div>
+          <div class="zones-legend">
+            <span id="gw-zl-small">small</span>
+            <span id="gw-zl-medium">medium</span>
+            <span id="gw-zl-frontier">frontier</span>
+          </div>
+        </div>
+
+        <div class="stage-row">
+          <div class="stage-head">
+            <div class="stage-title"><span class="badge">3</span><span>Decision</span></div>
+            <span class="mono-value" id="gw-reasons"></span>
+          </div>
+          <div class="decision-hit" id="gw-hit" hidden>
+            <p class="decision-title">Answered from cache</p>
+            <p class="decision-body">No model call. The stored answer streams straight back.</p>
+          </div>
+          <div class="tiers" id="gw-tiers">
+            <div class="tier" data-tier="small"><p class="tier-name">Small</p><p class="tier-model">—</p></div>
+            <div class="tier" data-tier="medium"><p class="tier-name">Medium</p><p class="tier-model">—</p></div>
+            <div class="tier" data-tier="frontier"><p class="tier-name">Frontier</p><p class="tier-model">—</p></div>
+          </div>
+        </div>
+
+        <div class="headers-box" id="gw-headers" aria-label="Response headers"></div>
+
+        <div class="answer" id="gw-answer" hidden>
+          <p class="answer-label">Answer</p>
+          <p class="answer-text" id="gw-answer-text"></p>
+          <p class="answer-meta" id="gw-answer-meta"></p>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="reliability" class="section section-light">
+  <div class="container stack">
+    <div class="section-head" data-reveal>
+      <p class="eyebrow">Reliability</p>
+      <h2 class="h2">Built for the bad days.</h2>
+      <p class="section-lede">Outages, rate limits and traffic spikes are handled inside the gateway. Your services keep making one call.</p>
+    </div>
+
+    <div class="bento" data-stagger>
+      <article data-tilt class="card card-dark s4">
+        <p class="card-eyebrow">Circuit breakers</p>
+        <h3 class="card-title card-title-lg">When a provider fails, traffic moves on.</h3>
+        <p class="card-body">Each provider and model has its own breaker. Failures back off with jitter, then fall back to the next target.</p>
+        <div class="card-bottom">
+          <div class="states">
+            <div class="state"><span class="state-pill state-closed"><span class="state-dot"></span>Closed</span><span class="state-note">traffic flows</span></div>
+            <div class="connector" aria-hidden="true"></div>
+            <div class="state"><span class="state-pill state-open"><span class="state-dot"></span>Open</span><span class="state-note">fails fast</span></div>
+            <div class="connector" aria-hidden="true"></div>
+            <div class="state"><span class="state-pill state-half"><span class="state-dot"></span>Half-open</span><span class="state-note">one probe</span></div>
+          </div>
+          <div class="card-foot card-foot-dark"><span>claude-opus-5-5 <span class="muted">→</span> claude-sonnet-5-5</span><span class="muted">x-gateway-attempts</span></div>
+        </div>
+      </article>
+
+      <article data-tilt class="card card-accent s2">
+        <p class="card-eyebrow">Fair limits</p>
+        <h3 class="card-title">No tenant starves the rest.</h3>
+        <p class="card-body">Token buckets for requests and tokens per minute, per tenant, enforced in a Redis Lua script.</p>
+        <p class="card-figure">RPM + TPM</p>
+      </article>
+
+      <article data-tilt class="card s2">
+        <p class="card-eyebrow">Metering</p>
+        <h3 class="card-title">Spend you can audit.</h3>
+        <p class="card-body">A worker moves usage events from a Redis Stream into Postgres. The admin API reports spend, what it would have cost on the frontier tier, and the savings.</p>
+        <p class="card-foot">GET /admin/usage</p>
+      </article>
+
+      <article data-tilt class="card s2">
+        <p class="card-eyebrow">Control plane</p>
+        <h3 class="card-title">Change config live.</h3>
+        <p class="card-body">Tenants, keys and routing live in Postgres behind an admin API. Updates reach every gateway pod in well under a second.</p>
+        <p class="card-foot">POST /admin/tenants</p>
+      </article>
+
+      <article data-tilt class="card s2">
+        <p class="card-eyebrow">Observability</p>
+        <h3 class="card-title">See every hop.</h3>
+        <p class="card-body">Prometheus metrics for overhead, cache hits, routing and cost, with Grafana dashboards and alert rules.</p>
+        <p class="card-foot">gateway_overhead_seconds</p>
+      </article>
+
+      <article data-tilt class="card card-dark s6">
+        <div class="card-head-row">
+          <div>
+            <p class="card-eyebrow">Scaling</p>
+            <h3 class="card-title card-title-lg">Each plane scales on its own signal.</h3>
+          </div>
+          <p class="card-body card-aside">Kubernetes with KEDA and vLLM continuous batching. Nothing waits on the slowest part.</p>
+        </div>
+        <div class="panel-grid planes">
+          <div class="plane"><p class="plane-name">Edge and I/O</p><p class="plane-body">Auth, limits, routing and streaming.</p><p class="plane-signal">connections · CPU</p></div>
+          <div class="plane"><p class="plane-name">AI compute</p><p class="plane-body">Query embedding and classification.</p><p class="plane-signal">queue depth · GPU use</p></div>
+          <div class="plane"><p class="plane-name">Generation</p><p class="plane-body">Self-hosted models on vLLM.</p><p class="plane-signal">requests waiting · KV cache</p></div>
+          <div class="plane"><p class="plane-name">State and control</p><p class="plane-body">Redis and Postgres.</p><p class="plane-signal">shards · replicas</p></div>
+        </div>
+      </article>
+    </div>
+  </div>
+</section>
+
+<section id="start" class="section section-dark">
+  <div class="container stack stack-center">
+    <div class="section-head section-head-center" data-reveal>
+      <p class="eyebrow">Quickstart</p>
+      <h2 class="h2">Running in two commands.</h2>
+      <p class="section-lede">Requires Python 3.12+ and uv. The built-in mock provider needs no API keys, and any OpenAI SDK works once its base URL points at the gateway.</p>
+    </div>
+    <div class="terminal" data-speed="-0.05">
+      <div class="terminal-bar"><span>Terminal</span><span class="mono">backend/</span></div>
+<pre class="terminal-body"><span class="t-comment"># install and start the gateway</span>
+<span class="t-prompt">$</span> uv sync
+<span class="t-prompt">$</span> uv run uvicorn gateway.main:app --port 8080
+
+<span class="t-comment"># dry run: what would happen to this prompt?</span>
+<span class="t-prompt">$</span> curl localhost:8080/v1/explain \
+    -H "authorization: Bearer sk-gw-dev-demo" \
+    -H "content-type: application/json" \
+    -d '{"model":"auto","messages":[{"role":"user","content":"hi"}]}'</pre>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer class="site-footer">
+  <div class="container footer-row">
+    <div class="footer-copy">
+      <span class="footer-brand">Switchyard</span>
+      <p>Targets are design goals from the architecture spec, not benchmark results. The live router calls POST /v1/explain on this gateway and only reaches a model when you press Send.</p>
+    </div>
+    <nav class="footer-links" aria-label="Footer">
+      <a href="#how">How it works</a>
+      <a href="#route">Router</a>
+      <a href="#reliability">Reliability</a>
+      <a href="#top">Back to top</a>
+    </nav>
+  </div>
+</footer>
+
+</body>
+</html>

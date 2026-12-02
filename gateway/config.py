@@ -50,6 +50,11 @@ class Settings(BaseSettings):
     seed_config_path: str = "config/seed.toml"
     auth_cache_ttl_s: float = 60.0
 
+    # --- web UI ------------------------------------------------------------------------------
+    # Serves the Switchyard page at /ui/ (and redirects / to it). Its router panel calls
+    # POST /v1/explain with the visitor's gateway key; turn it off where no browser UI is wanted.
+    ui_enabled: bool = True
+
     # --- redis -----------------------------------------------------------------------------
     redis_url: str | None = "redis://localhost:6379/0"
     # Too tight a timeout misreads a busy gateway (slow event loop) as a Redis outage and flips
