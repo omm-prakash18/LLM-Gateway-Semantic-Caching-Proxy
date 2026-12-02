@@ -25,9 +25,10 @@ static_resources:
                         # Admin API (tenants, keys, usage). It also checks its own bearer token.
                         - match: {prefix: "/admin/"}
                           route: {cluster: admin, timeout: 30s}
-                        # Web console: everything that isn't the API.
+                        # The gateway: the API, plus the Switchyard page it serves at /ui/.
+                        # Everything else goes to the web console.
                         - match:
-                            safe_regex: {regex: "^/(?:v1/|healthz|readyz|metrics).*"}
+                            safe_regex: {regex: "^/(?:v1/|ui(?:/|$)|healthz|readyz|metrics).*"}
                           route:
                             cluster: gateway
                             timeout: 0s
