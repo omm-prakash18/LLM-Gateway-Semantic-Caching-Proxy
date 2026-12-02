@@ -88,6 +88,30 @@ Run the tests (Redis integration tests run automatically when a Redis Stack is r
 uv run pytest
 ```
 
+### Web console
+
+`frontend/` is a React + TypeScript console for the gateway, served through Envoy on the same origin
+as the API (`/` console, `/v1` gateway, `/admin` admin API), so there is no CORS and the page can
+read every `x-gateway-*` header.
+
+- **Playground:** send prompts (streamed or not) with any key and model; each answer shows the
+  cache result, routing tier and score, the model that answered, gateway overhead, time to first
+  token, tokens, PII handling, the fallback path, remaining quota and a Jaeger trace link.
+  *Send twice* shows the second answer coming from the cache.
+- **Tenants & keys:** create and edit tenants (limits, priority, lowest tier, PII mode, enabled),
+  create keys (shown once) and revoke them, purge a tenant's cache. Changes reach the gateways
+  within a second.
+- **Usage & savings:** requests, cache hit rate, actual vs all-frontier cost and savings, per
+  serving target, from the metering pipeline.
+
+With Docker: open http://localhost:8080 (dev key `sk-gw-dev-demo`, admin token `dev-admin-token`;
+the admin API imports `config/seed.toml` at startup). For frontend development:
+
+```bash
+cd frontend && npm install && npm run dev   # http://localhost:5173, proxies /v1 and /admin to :8080
+npm test                                    # unit tests (SSE parser)
+```
+
 ### Response headers worth knowing
 
 | Header | Meaning |
@@ -212,7 +236,7 @@ Load testing found and fixed three problems:
 
 ```bash
 docker compose -f deploy/docker-compose.yml up -d --build
-# gateway via Envoy :8080 (2 replicas) · admin API :8090 (token dev-admin-token) · embeddings :8081
+# console + gateway via Envoy :8080 (2 replicas) · admin API :8090 (token dev-admin-token) · embeddings :8081
 # Prometheus :9090 · Grafana :3000 (dashboard "LLM Gateway") · Jaeger :16686 · Envoy admin :9901
 uv run python -m loadtest.run --spawn          # quick local load + cost simulation
 k6 run -e URL=http://localhost:8080 loadtest/k6.js   # real throughput test (SLO thresholds)

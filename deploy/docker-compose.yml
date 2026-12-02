@@ -54,7 +54,13 @@ services:
     volumes:
       - ./envoy/envoy.yaml:/etc/envoy/envoy.yaml:ro
     ports: ["8080:8080", "9901:9901"]
-    depends_on: [gateway]
+    depends_on: [gateway, admin, console]
+
+  console:
+    # Web console (React). Served at http://localhost:8080/ through Envoy, same origin as the API.
+    build:
+      context: ../frontend
+    restart: unless-stopped
 
   gateway:
     build:

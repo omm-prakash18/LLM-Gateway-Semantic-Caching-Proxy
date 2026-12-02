@@ -22,7 +22,12 @@ static_resources:
                     - name: gateway
                       domains: ["*"]
                       routes:
-                        - match: {prefix: "/"}
+                        # Admin API (tenants, keys, usage). It also checks its own bearer token.
+                        - match: {prefix: "/admin/"}
+                          route: {cluster: admin, timeout: 30s}
+                        # Web console: everything that isn't the API.
+                        - match:
+                            safe_regex: {regex: "^/(?:v1/|healthz|readyz|metrics).*"}
                           route:
                             cluster: gateway
                             timeout: 0s
@@ -35,6 +40,8 @@ static_resources:
                                 - name: envoy.retry_host_predicates.previous_hosts
                                   typed_config:
                                     "@type": type.googleapis.com/envoy.extensions.retry.host.previous_hosts.v3.PreviousHostsPredicate
+                        - match: {prefix: "/"}
+                          route: {cluster: console, timeout: 15s}
                 http_filters:
                   - name: envoy.filters.http.router
                     typed_config:
@@ -77,6 +84,25 @@ static_resources:
             retry_budget:
               budget_percent: {value: 25.0}
               min_retry_concurrency: 50
+
+    - name: admin
+      type: STRICT_DNS
+      lb_policy: ROUND_ROBIN
+      connect_timeout: 1s
+      load_assignment:
+        cluster_name: admin
+        endpoints:
+          - lb_endpoints:
+              - endpoint: {address: {socket_address: {address: admin, port_value: 8090}}}
+    - name: console
+      type: STRICT_DNS
+      lb_policy: ROUND_ROBIN
+      connect_timeout: 1s
+      load_assignment:
+        cluster_name: console
+        endpoints:
+          - lb_endpoints:
+              - endpoint: {address: {socket_address: {address: console, port_value: 80}}}
 
 admin:
   address:
