@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { chat, listModels, type ChatResult, type ModelInfo } from "../api";
-import { Chip, cacheTone, fmtMs } from "../ui";
+import { Chip, FormSection, cacheTone, fmtMs } from "../ui";
 
 interface Run {
   id: number;
@@ -68,14 +68,20 @@ export default function Playground({ apiKey, onApiKey }: { apiKey: string; onApi
   return (
     <div className="playground">
       <section className="panel controls" aria-label="Request">
-        <h2>Request</h2>
+        <div className="panel-head">
+          <h2>Request</h2>
+          <span className="panel-meta mono">POST /v1/chat/completions</span>
+        </div>
 
+        <FormSection step={1} title="Connection">
         <label className="field">
           <span>API key</span>
           <input id="api-key" className="mono" value={apiKey} onChange={(e) => onApiKey(e.target.value.trim())} />
           <small>Dev keys: sk-gw-dev-demo (600/min), sk-gw-dev-batch, sk-gw-dev-loadtest</small>
         </label>
+        </FormSection>
 
+        <FormSection step={2} title="Model & options">
         <label className="field">
           <span>Model</span>
           <select id="model" value={model} onChange={(e) => setModel(e.target.value)}>
@@ -111,6 +117,9 @@ export default function Playground({ apiKey, onApiKey }: { apiKey: string; onApi
           </label>
         </div>
 
+        </FormSection>
+
+        <FormSection step={3} title="Prompt">
         <label className="field">
           <span>System prompt <em>(optional)</em></span>
           <input id="system" value={system} onChange={(e) => setSystem(e.target.value)} placeholder="You are a helpful assistant." />
@@ -118,7 +127,8 @@ export default function Playground({ apiKey, onApiKey }: { apiKey: string; onApi
 
         <div className="presets" role="group" aria-label="Example prompts">
           {PRESETS.map((p) => (
-            <button key={p.label} type="button" className="ghost" onClick={() => setPrompt(p.prompt)}>
+            <button key={p.label} type="button" className={prompt === p.prompt ? "preset active" : "preset"}
+                    aria-pressed={prompt === p.prompt} onClick={() => setPrompt(p.prompt)}>
               {p.label}
             </button>
           ))}
@@ -128,8 +138,9 @@ export default function Playground({ apiKey, onApiKey }: { apiKey: string; onApi
           <span>Prompt</span>
           <textarea id="prompt" rows={5} value={prompt} onChange={(e) => setPrompt(e.target.value)} />
         </label>
+        </FormSection>
 
-        <div className="actions">
+        <div className="actions actions-bar">
           <button type="button" className="primary" disabled={!prompt.trim() || !apiKey} onClick={() => send(1)}>
             Send
           </button>
@@ -144,8 +155,15 @@ export default function Playground({ apiKey, onApiKey }: { apiKey: string; onApi
       </section>
 
       <section className="runs" aria-label="Responses">
+        <div className="runs-head">
+          <h2>Responses</h2>
+          <span className="count-badge">{runs.length}</span>
+        </div>
         {runs.length === 0 && (
           <div className="empty panel">
+            <div className="empty-art" aria-hidden="true">
+              <svg width="40" height="40" viewBox="0 0 24 24" fill="none"><path d="M2 12h7M9 12c4.5 0 5-7 13-7M9 12h13M9 12c4.5 0 5 7 13 7" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>
+            </div>
             <h3>No requests yet</h3>
             <p>
               Send a prompt to see how the gateway handles it: whether it came from the cache, which tier

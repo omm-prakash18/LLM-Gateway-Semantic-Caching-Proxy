@@ -36,7 +36,7 @@ export default function Usage({ adminToken, onAdminToken }: { adminToken: string
 
       <section className="panel">
         <div className="panel-head">
-          <h2>Usage and savings</h2>
+          <h2>Report</h2>
           <div className="row">
             <select id="usage-tenant" value={tenant} onChange={(e) => setTenant(e.target.value)} aria-label="Tenant">
               <option value="">All tenants</option>

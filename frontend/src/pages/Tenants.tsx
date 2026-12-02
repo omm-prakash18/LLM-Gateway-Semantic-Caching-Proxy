@@ -41,7 +41,7 @@ export default function Tenants({ adminToken, onAdminToken, onUseKey }: Props) {
       <div className="tenants">
         <section className="panel" aria-label="Tenants">
           <div className="panel-head">
-            <h2>Tenants</h2>
+            <h2>Tenants <span className="count-badge">{tenants.length}</span></h2>
             <button type="button" className="ghost" onClick={refresh}>{loading ? "Loading…" : "Refresh"}</button>
           </div>
           <ul className="tenant-list">
@@ -49,8 +49,11 @@ export default function Tenants({ adminToken, onAdminToken, onUseKey }: Props) {
               <li key={t.id}>
                 <button type="button" className={t.id === selected ? "tenant-row selected" : "tenant-row"}
                         onClick={() => setSelected(t.id)}>
-                  <span className="mono">{t.id}</span>
-                  <span className="muted">{t.rpm.toLocaleString()} req/min</span>
+                  <span className="tenant-avatar" aria-hidden="true">{t.id.slice(0, 1).toUpperCase()}</span>
+                  <span className="tenant-meta">
+                    <span className="mono tenant-id">{t.id}</span>
+                    <span className="tenant-rpm">{t.rpm.toLocaleString()} req/min</span>
+                  </span>
                   {!t.enabled && <Chip tone="bad">disabled</Chip>}
                 </button>
               </li>
