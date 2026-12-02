@@ -15,6 +15,11 @@ outages, and routes each query to the cheapest model that can answer it well.
 - **Semantic cache** on Redis Vector Search (HNSW): queries with cosine similarity ≥ 0.94 are served from cache in ≤ 10 ms.
 - **Semantic router:** a lightweight classifier on the cache embedding sends simple queries to an 8B model and complex reasoning to frontier models.
 - **Built for compute-heavy scale:** separate I/O, AI-compute, and generation planes; GPU dynamic batching; vLLM continuous batching with prefix-aware load balancing; KEDA autoscaling on queue depth; adaptive admission control and load shedding.
+- **Client deadlines:** `x-request-timeout` caps every wait inside the gateway and returns a fast 504.
+- **vLLM replica balancing:** consistent hashing on the prompt prefix (KV-cache reuse) with bounded load on queued tokens.
+- **Self-correcting cache:** a sample of semantic hits is re-checked against the model; tenants whose cached answers disagree get a stricter threshold automatically.
+- **PII protection:** requests containing PII are kept out of the cache by default, or redacted before they reach any provider.
+- **Operations:** OpenTelemetry traces (Jaeger), Prometheus metrics, Envoy in front of the replicas, canary rollouts for router models, per-pod rate-limit leases for very high-traffic tenants.
 
 ## Targets
 
@@ -92,8 +97,19 @@ uv run pytest
 | `x-gateway-target` | which provider/model actually answered |
 | `x-gateway-attempts` | the retry / fallback path, when there was more than one attempt |
 | `x-ratelimit-remaining-requests` / `-tokens` | the tenant's remaining quota |
+| `x-gateway-route` | router decision: tier, score, and which model decided (`model`, `canary`, ...) |
+| `x-gateway-overhead-ms` | time the gateway itself added before the first byte |
+| `x-gateway-pii` | PII found in the request and what was done (`not_cached:…` or `redacted:…`) |
+| `x-trace-id` | OpenTelemetry trace id (look it up in Jaeger) |
+| `x-request-id` | request id (a well-formed incoming one is reused) |
 
-Send `Cache-Control: no-store` (or `x-gateway-cache: off`) to skip the cache for one request.
+Request headers:
+
+| Header | Effect |
+|---|---|
+| `Cache-Control: no-store` or `x-gateway-cache: off` | skip the cache for this request |
+| `x-request-timeout: <seconds>` | deadline for the whole request; past it the gateway returns 504 |
+| `traceparent` | W3C trace context: the gateway's spans join your trace |
 
 ### Control plane (admin API)
 
@@ -119,9 +135,12 @@ Use `"model": "auto"` and the gateway picks a tier from a complexity score: `sma
 
 The classifier is a logistic regression over the query embedding plus prompt features, trained by
 `uv run python -m workers.router_training.train`. **The bundled model is trained on a synthetic seed
-set** (see [metrics.json](gateway/router/models/metrics.json)), which is far easier than real traffic.
-Retrain with labeled production prompts (`--data labels.jsonl`) before relying on it, and with
-`--embedding-url` when the gateway uses a real embedding model (models are tied to their embedder).
+set** (see [the metrics files](gateway/router/models)), which is far easier than real traffic.
+Retrain with labeled production prompts (`--data labels.jsonl`) before relying on it. Router models
+are stored per embedder (`router-full--<embedder>.npz`) and the gateway loads the one that matches
+its embedding model; train one for a new embedder with `--embedding-url`. Train with `--candidate`
+to stage a new model and set `GW_ROUTER_CANARY_PERCENT` to route a share of traffic with it; it is
+always scored in shadow (`router_canary_decisions_total`) so you can compare before promoting it.
 
 ## Status
 
@@ -134,6 +153,11 @@ All five parts are implemented ([docs/BACKEND_PARTS.md](docs/BACKEND_PARTS.md)):
 | 3 — Semantic Cache | exact L1/L2 + Redis HNSW vector cache, batched embedding service |
 | 4 — Semantic Router | complexity classifier, tiers, upward-only fallback, training pipeline |
 | 5 — Control Plane & Observability | Postgres admin API, live config reload, metering worker, Prometheus/Grafana, k8s + KEDA |
+| Beyond the five parts | client deadlines, OpenTelemetry tracing, vLLM replica balancing, cache spot-checks, router canaries, PII protection, rate-limit leases, Envoy edge proxy |
+
+**Not built yet (final roadmap phase):** multi-region deployment (per-region stacks with tenant
+homing and a split global rate budget) and a Go rewrite of the data plane. Both are infrastructure
+or separate projects rather than features of this codebase.
 
 ## Measured results (and their limits)
 
@@ -188,8 +212,8 @@ Load testing found and fixed three problems:
 
 ```bash
 docker compose -f deploy/docker-compose.yml up -d --build
-# gateway :8080 · admin API :8090 (token dev-admin-token) · embeddings :8081
-# Prometheus :9090 · Grafana :3000 (dashboard "LLM Gateway")
+# gateway via Envoy :8080 (2 replicas) · admin API :8090 (token dev-admin-token) · embeddings :8081
+# Prometheus :9090 · Grafana :3000 (dashboard "LLM Gateway") · Jaeger :16686 · Envoy admin :9901
 uv run python -m loadtest.run --spawn          # quick local load + cost simulation
 k6 run -e URL=http://localhost:8080 loadtest/k6.js   # real throughput test (SLO thresholds)
 ```
