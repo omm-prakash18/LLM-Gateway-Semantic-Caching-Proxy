@@ -620,3 +620,17 @@ button.small-btn { min-height: 30px; padding: 0 var(--s3); font-size: var(--fs-x
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-delay: 0ms !important; transition-duration: 0.01ms !important; }
   .anim-word, .fade-up, .panel { opacity: 1; transform: none; }
 }
+
+/* shown when this copy of the console has no gateway behind it (e.g. a static Vercel deploy) */
+.offline-note {
+  padding: var(--s3) var(--s4);
+  border: 1px solid color-mix(in srgb, var(--warn) 45%, transparent);
+  border-left-width: 3px;
+  border-radius: var(--r);
+  background: var(--warn-soft);
+  color: var(--fg-2);
+  font-size: var(--fs-sm);
+  line-height: 1.55;
+}
+.offline-note b { color: var(--warn); }
+.offline-note code { font-family: var(--mono); font-size: 0.85em; }

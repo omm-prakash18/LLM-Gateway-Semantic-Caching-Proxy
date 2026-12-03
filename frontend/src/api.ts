@@ -40,6 +40,9 @@ export interface ChatOptions {
   onText?: (text: string) => void;
 }
 
+export const NO_GATEWAY =
+  "No gateway is connected to this site, so the request had nowhere to go. Run the local stack (localhost:8080) or connect a gateway to this deployment.";
+
 const num = (v: string | null) => (v === null || v === "" ? undefined : Number(v));
 
 function metaFrom(res: Response, started: number): GatewayMeta {
@@ -89,8 +92,13 @@ export async function chat(opts: ChatOptions): Promise<ChatResult> {
   const meta = metaFrom(res, started);
 
   if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
     meta.latencyMs = performance.now() - started;
+    // A gateway always answers in JSON. Anything else (an HTML 404 from a static host such as
+    // Vercel) means this site has no gateway behind /v1.
+    if (!(res.headers.get("content-type") ?? "").includes("application/json")) {
+      return { meta, text: "", error: NO_GATEWAY };
+    }
+    const err = await res.json().catch(() => ({}));
     return { meta, text: "", error: err?.error?.message ?? `HTTP ${res.status}` };
   }
 

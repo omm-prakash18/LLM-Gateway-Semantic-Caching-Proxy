@@ -141,7 +141,7 @@ services:
       CP_DATABASE_URL: postgresql://gateway:gateway@postgres:5432/gateway
       CP_REDIS_URL: redis://redis:6379/0
       CP_REDIS_CACHE_URL: redis://redis-cache:6379/0
-      CP_ADMIN_TOKEN: dev-admin-token
+      CP_ADMIN_TOKEN: ${CP_ADMIN_TOKEN:-dev-admin-token}   # override in deploy/.env (git-ignored)
       CP_SEED_PATH: /app/config/seed.toml   # imports the dev tenants/keys if missing
     ports: ["8090:8090"]
     healthcheck:

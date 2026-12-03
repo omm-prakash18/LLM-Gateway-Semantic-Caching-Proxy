@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { chat, listModels, type ChatResult, type ModelInfo } from "../api";
+import { NO_GATEWAY, chat, listModels, type ChatResult, type ModelInfo } from "../api";
 import { Chip, CopyButton, FormSection, Hint, cacheTone, fmtMs } from "../ui";
 import { devDefaults } from "../settings";
 
@@ -22,7 +22,7 @@ const PRESETS: { label: string; prompt: string }[] = [
 
 const JAEGER = "http://localhost:16686/trace/";
 
-export default function Playground({ apiKey, onApiKey }: { apiKey: string; onApiKey: (k: string) => void }) {
+export default function Playground({ apiKey, onApiKey, gatewayUp = true }: { apiKey: string; onApiKey: (k: string) => void; gatewayUp?: boolean }) {
   const [models, setModels] = useState<ModelInfo[]>([]);
   const [model, setModel] = useState("auto");
   const [prompt, setPrompt] = useState(PRESETS[0].prompt);
@@ -70,7 +70,7 @@ export default function Playground({ apiKey, onApiKey }: { apiKey: string; onApi
     setModel("auto");
     send(1, p, "auto", skipCache);
   };
-  const canSend = Boolean(prompt.trim() && apiKey);
+  const canSend = Boolean(prompt.trim() && apiKey && gatewayUp);
   const busy = runs.some((r) => r.pending);
 
   const routed = models.filter((m) => m.owned_by === "gateway-router");
@@ -173,7 +173,14 @@ export default function Playground({ apiKey, onApiKey }: { apiKey: string; onApi
             <button type="button" className="ghost" onClick={() => setRuns([])}>Clear</button>
           )}
         </div>
-        {!apiKey && <p className="warn-text small">Add an API key in step 1 to send requests.</p>}
+        {!gatewayUp && (
+          <div className="offline-note" role="status">
+            <b>No gateway connected.</b> This copy of the console has no gateway behind it, so requests
+            can't be sent from here. Run the stack locally and open <code>localhost:8080</code>, or connect a
+            public gateway to this deployment.
+          </div>
+        )}
+        {gatewayUp && !apiKey && <p className="warn-text small">Add an API key in step 1 to send requests.</p>}
       </section>
 
       <section className="runs" aria-label="Responses">
@@ -198,19 +205,19 @@ export default function Playground({ apiKey, onApiKey }: { apiKey: string; onApi
           <p className="tour-title">Guided tour</p>
           <ol className="tour">
               <li>
-                <button type="button" className="tour-step" disabled={!apiKey} onClick={() => tour(PRESETS[0].prompt, true)}>
+                <button type="button" className="tour-step" disabled={!apiKey || !gatewayUp} onClick={() => tour(PRESETS[0].prompt, true)}>
                   <span className="tour-num">1</span>
                   <span><b>Ask a simple question</b><small>Skips the cache to show routing: the small, cheap tier.</small></span>
                 </button>
               </li>
               <li>
-                <button type="button" className="tour-step" disabled={!apiKey} onClick={() => tour(PRESETS[0].prompt, false)}>
+                <button type="button" className="tour-step" disabled={!apiKey || !gatewayUp} onClick={() => tour(PRESETS[0].prompt, false)}>
                   <span className="tour-num">2</span>
                   <span><b>Ask it again</b><small>Answered from the cache. No model call.</small></span>
                 </button>
               </li>
               <li>
-                <button type="button" className="tour-step" disabled={!apiKey} onClick={() => tour(PRESETS[2].prompt, true)}>
+                <button type="button" className="tour-step" disabled={!apiKey || !gatewayUp} onClick={() => tour(PRESETS[2].prompt, true)}>
                   <span className="tour-num">3</span>
                   <span><b>Try a complex task</b><small>Skips the cache: scored as hard, sent to the frontier tier.</small></span>
                 </button>
@@ -242,6 +249,7 @@ function summarize(run: Run, m: ChatResult["meta"] | undefined, tier?: string): 
   if (!m) return run.error ? "The request failed before the gateway answered." : "";
   if (m.status === 429) return "Rate limited: this key has used its requests or tokens for the minute.";
   if (m.status === 401) return "The gateway rejected the API key.";
+  if (run.error === NO_GATEWAY) return NO_GATEWAY;
   if (m.status >= 400) return `The gateway answered ${m.status}${run.error ? `: ${run.error}` : "."}`;
   const took = m.overheadMs !== undefined ? ` The gateway added ${fmtMs(m.overheadMs)}.` : "";
   if (m.cache?.startsWith("hit")) return `Answered from the cache, so no model was called.${took}`;

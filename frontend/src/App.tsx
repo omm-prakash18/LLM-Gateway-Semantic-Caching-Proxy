@@ -170,7 +170,7 @@ export default function App() {
               <span>[ UTC <b>{clock}</b> ]</span>
             </p>
           } />
-        {view === "playground" && <Playground apiKey={apiKey} onApiKey={updateKey} />}
+        {view === "playground" && <Playground apiKey={apiKey} onApiKey={updateKey} gatewayUp={health !== "down"} />}
         {view === "tenants" && (
           <Tenants
             adminToken={adminToken}
