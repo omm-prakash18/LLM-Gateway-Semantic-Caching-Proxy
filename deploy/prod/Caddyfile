@@ -1,0 +1,15 @@
+# Public entry point. Caddy gets and renews the HTTPS certificate for {$DOMAIN} by itself.
+{$DOMAIN} {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=63072000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		-Server
+	}
+
+	reverse_proxy envoy:8080 {
+		# send streamed (SSE) answers on immediately instead of buffering them
+		flush_interval -1
+	}
+}

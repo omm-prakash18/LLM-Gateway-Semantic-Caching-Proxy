@@ -1,0 +1,142 @@
+# Production stack for one VM (e.g. a DigitalOcean Droplet). Runs the published images from
+# GitHub Packages; nothing is built on the server. Set up by deploy/prod/install.sh.
+#
+# Only Caddy is reachable from outside (ports 80/443, automatic HTTPS). Envoy, the gateway,
+# the admin API, Redis and Postgres sit on the private Docker network. Secrets come from
+# deploy/prod/.env, which install.sh generates on the server and never leaves it.
+name: llmgw
+
+x-app: &app
+  image: ghcr.io/omm-prakash18/llm-gateway:${VERSION:?set VERSION in .env}
+  restart: unless-stopped
+  logging: &logging
+    driver: json-file
+    options: {max-size: "10m", max-file: "3"}
+
+services:
+  caddy:
+    # TLS (Let's Encrypt, renewed automatically) and the only public entry point.
+    image: caddy:2.8.4
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    environment:
+      DOMAIN: ${DOMAIN:?set DOMAIN in .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on: [envoy]
+    logging: *logging
+
+  envoy:
+    # Same routing as local: /v1, /ui, health -> gateway; /admin -> admin API; / -> console.
+    # /metrics is not public. No admin port published.
+    image: envoyproxy/envoy:v1.31.2
+    restart: unless-stopped
+    command: ["envoy", "-c", "/etc/envoy/envoy.yaml"]
+    volumes:
+      - ../envoy:/etc/envoy:ro
+    depends_on: [gateway, admin, console]
+    logging: *logging
+
+  redis:
+    # Rate limits, breaker sync, usage stream, config pub/sub.
+    image: redis/redis-stack-server:7.4.0-v1
+    restart: unless-stopped
+    environment:
+      REDIS_ARGS: "--appendonly yes --maxmemory 512mb --maxmemory-policy noeviction"
+    volumes: [redis_data:/data]
+    healthcheck: {test: ["CMD", "redis-cli", "ping"], interval: 5s, retries: 10}
+    logging: *logging
+
+  redis-cache:
+    # Cached answers + the vector index. Evicts least-recently-used entries when full.
+    image: redis/redis-stack-server:7.4.0-v1
+    restart: unless-stopped
+    environment:
+      REDIS_ARGS: "--maxmemory 768mb --maxmemory-policy allkeys-lru"
+    volumes: [redis_cache_data:/data]
+    healthcheck: {test: ["CMD", "redis-cli", "ping"], interval: 5s, retries: 10}
+    logging: *logging
+
+  postgres:
+    # Tenants, keys, routing config, usage records.
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: gateway
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: gateway
+    volumes: [pg_data:/var/lib/postgresql/data]
+    healthcheck: {test: ["CMD-SHELL", "pg_isready -U gateway"], interval: 5s, retries: 10}
+    logging: *logging
+
+  embeddings:
+    <<: *app
+    command: ["/app/.venv/bin/uvicorn", "inference.embedding.server:app", "--host", "0.0.0.0", "--port", "8081"]
+    environment:
+      EMB_BACKEND: hashing
+      EMB_DIM: "384"
+
+  admin:
+    <<: *app
+    command: ["/app/.venv/bin/uvicorn", "control_plane.app:create_admin_app", "--factory",
+              "--host", "0.0.0.0", "--port", "8090"]
+    environment:
+      CP_DATABASE_URL: postgresql://gateway:${POSTGRES_PASSWORD}@postgres:5432/gateway
+      CP_REDIS_URL: redis://redis:6379/0
+      CP_REDIS_CACHE_URL: redis://redis-cache:6379/0
+      CP_ADMIN_TOKEN: ${CP_ADMIN_TOKEN:?set CP_ADMIN_TOKEN in .env}
+      # No CP_SEED_PATH: the dev tenants and their published keys are never imported here.
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8090/healthz')"]
+      interval: 3s
+      retries: 30
+    depends_on:
+      postgres: {condition: service_healthy}
+
+  gateway:
+    <<: *app
+    deploy:
+      replicas: 2
+    environment:
+      GW_REDIS_URL: redis://redis:6379/0
+      GW_REDIS_CACHE_URL: redis://redis-cache:6379/0
+      GW_DATABASE_URL: postgresql://gateway:${POSTGRES_PASSWORD}@postgres:5432/gateway
+      GW_ENABLE_MOCK_PROVIDER: "true"     # free test provider; add real ones via .env (see README)
+      GW_GATEWAY_PODS: "2"
+      GW_EMBEDDING_BACKEND: openai
+      GW_EMBEDDING_BASE_URL: http://embeddings:8081/v1
+      GW_EMBEDDING_MODEL: hashing
+      GW_CACHE_EMBED_TIMEOUT_MS: "25"
+    # Real providers: put e.g. GW_ANTHROPIC_API_KEY=... in providers.env next to this file.
+    env_file:
+      - path: providers.env
+        required: false
+    depends_on:
+      redis: {condition: service_healthy}
+      redis-cache: {condition: service_healthy}
+      embeddings: {condition: service_started}
+      admin: {condition: service_healthy}   # admin runs the DB migrations first
+
+  metering:
+    <<: *app
+    command: ["/app/.venv/bin/python", "-m", "workers.metering"]
+    environment:
+      GW_DATABASE_URL: postgresql://gateway:${POSTGRES_PASSWORD}@postgres:5432/gateway
+      GW_REDIS_URL: redis://redis:6379/0
+    depends_on:
+      admin: {condition: service_healthy}
+
+  console:
+    # Public build of the console (no dev credentials). Vercel also serves a copy.
+    image: ghcr.io/omm-prakash18/llm-gateway-console:${VERSION}
+    restart: unless-stopped
+    logging: *logging
+
+volumes:
+  caddy_data:
+  caddy_config:
+  redis_data:
+  redis_cache_data:
+  pg_data:

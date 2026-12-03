@@ -36,3 +36,7 @@ deploy/sso/allowed-emails.txt
 
 # Vercel CLI project link (per machine)
 .vercel/
+
+# Production VM secrets (generated on the server, never committed)
+deploy/prod/first-key.txt
+deploy/prod/providers.env
