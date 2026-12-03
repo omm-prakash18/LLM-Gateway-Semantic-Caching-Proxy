@@ -18,7 +18,7 @@ from typing import Annotated, Any, Literal
 
 import asyncpg
 import orjson
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Path, Query, Request
 from pydantic import BaseModel, Field
 from redis.asyncio import Redis
 
@@ -26,13 +26,20 @@ from control_plane.db import create_pool, migrate
 from control_plane.seed import import_seed
 from gateway.auth.pg_store import CHANNEL
 from gateway.auth.tenants import hash_api_key
+from gateway.security import FailedAuthThrottle, SecurityMiddleware, client_ip
 
 Tier = Literal["small", "medium", "frontier"]
 PiiMode = Literal["off", "no_cache", "redact"]
 
 
+TENANT_ID_PATTERN = r"^[A-Za-z0-9_-]{1,64}$"
+# Path parameters are validated too: tenant ids end up in Redis SCAN patterns (cache purge), where
+# "*" or "[" would otherwise match other tenants' keys.
+TenantId = Annotated[str, Path(pattern=TENANT_ID_PATTERN)]
+
+
 class TenantIn(BaseModel):
-    id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")
+    id: str = Field(pattern=TENANT_ID_PATTERN)
     name: str = ""
     priority: Literal["interactive", "batch"] = "interactive"
     enabled: bool = True
@@ -69,10 +76,23 @@ async def notify_raw(redis: Redis | None, message: dict[str, Any]) -> None:
 
 
 def require_admin(request: Request) -> None:
-    supplied = request.headers.get("authorization", "").removeprefix("Bearer ").strip()
+    throttle: FailedAuthThrottle = request.app.state.auth_throttle
+    client = client_ip(request.headers, request.client.host if request.client else None)
+    if wait := throttle.retry_after(client):
+        raise HTTPException(
+            429, "too many failed admin logins; try again later",
+            headers={"Retry-After": str(int(wait) + 1)},
+        )
+    auth = request.headers.get("authorization", "")
+    supplied = auth[7:].strip() if auth[:7].lower() == "bearer " else ""
     expected: str = request.app.state.admin_token
+    if not supplied:
+        throttle.failure(client)
+        raise HTTPException(401, "missing admin token (use 'Authorization: Bearer <token>')")
     if not hmac.compare_digest(supplied.encode(), expected.encode()):
+        throttle.failure(client)
         raise HTTPException(401, "invalid admin token")
+    throttle.success(client)
 
 
 # Module level on purpose: with postponed annotations FastAPI resolves type hints from module
@@ -118,6 +138,8 @@ def create_admin_app(
 
     app = FastAPI(title="LLM Gateway — Admin API", lifespan=lifespan)
     app.state.admin_token = token
+    app.state.auth_throttle = FailedAuthThrottle(max_failures=20, window_s=60, lockout_s=60)
+    app.add_middleware(SecurityMiddleware, max_body_bytes=1024 * 1024)
 
     async def notify(request: Request, message: dict[str, Any]) -> None:
         r: Redis | None = request.app.state.redis
@@ -147,14 +169,14 @@ def create_admin_app(
         return [dict(r) for r in await pg(request).fetch("SELECT * FROM tenants ORDER BY id")]
 
     @app.get("/admin/tenants/{tenant_id}")
-    async def get_tenant(tenant_id: str, request: Request, _: Admin) -> dict:
+    async def get_tenant(tenant_id: TenantId, request: Request, _: Admin) -> dict:
         row = await pg(request).fetchrow("SELECT * FROM tenants WHERE id = $1", tenant_id)
         if row is None:
             raise HTTPException(404, "tenant not found")
         return dict(row)
 
     @app.patch("/admin/tenants/{tenant_id}")
-    async def update_tenant(tenant_id: str, body: TenantPatch, request: Request, _: Admin) -> dict:
+    async def update_tenant(tenant_id: TenantId, body: TenantPatch, request: Request, _: Admin) -> dict:
         changes = body.model_dump(exclude_unset=True)
         if not changes:
             raise HTTPException(400, "no fields to update")
@@ -170,7 +192,7 @@ def create_admin_app(
 
     # ------------------------------------------------------------------ API keys
     @app.post("/admin/tenants/{tenant_id}/keys", status_code=201)
-    async def create_key(tenant_id: str, request: Request, _: Admin) -> dict:
+    async def create_key(tenant_id: TenantId, request: Request, _: Admin) -> dict:
         raw = "sk-gw-" + secrets.token_urlsafe(32)
         key_id = uuid.uuid4()
         try:
@@ -185,7 +207,7 @@ def create_admin_app(
         return {"id": str(key_id), "key": raw, "prefix": raw[:12]}
 
     @app.get("/admin/tenants/{tenant_id}/keys")
-    async def list_keys(tenant_id: str, request: Request, _: Admin) -> list[dict]:
+    async def list_keys(tenant_id: TenantId, request: Request, _: Admin) -> list[dict]:
         rows = await pg(request).fetch(
             "SELECT id, key_prefix, created_at, revoked_at FROM api_keys WHERE tenant_id = $1 "
             "ORDER BY created_at", tenant_id,
@@ -221,7 +243,7 @@ def create_admin_app(
 
     # ------------------------------------------------------------------ cache
     @app.post("/admin/tenants/{tenant_id}/cache/purge")
-    async def purge_cache(tenant_id: str, request: Request, _: Admin) -> dict:
+    async def purge_cache(tenant_id: TenantId, request: Request, _: Admin) -> dict:
         r: Redis | None = request.app.state.cache_redis
         if r is None:
             raise HTTPException(503, "Redis is not configured")
@@ -234,7 +256,12 @@ def create_admin_app(
 
     # ------------------------------------------------------------------ usage
     @app.get("/admin/usage")
-    async def usage(request: Request, _: Admin, tenant_id: str | None = None, hours: int = 24) -> dict:
+    async def usage(
+        request: Request,
+        _: Admin,
+        tenant_id: Annotated[str | None, Query(pattern=TENANT_ID_PATTERN)] = None,
+        hours: Annotated[int, Query(ge=1, le=24 * 366)] = 24,
+    ) -> dict:
         rows = await pg(request).fetch(
             """
             SELECT served_by, sum(requests)::bigint AS requests, sum(cache_hits)::bigint AS cache_hits,

@@ -49,6 +49,8 @@ class Settings(BaseSettings):
     auth_required: bool = True
     seed_config_path: str = "config/seed.toml"
     auth_cache_ttl_s: float = 60.0
+    # Largest accepted request body; bigger ones get 413 before they are read into memory.
+    max_request_bytes: int = 10 * 1024 * 1024
 
     # --- web UI ------------------------------------------------------------------------------
     # Serves the Switchyard page at /ui/ (and redirects / to it). Its router panel calls

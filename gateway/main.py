@@ -45,6 +45,7 @@ from gateway.resilience.fallback import ResilienceConfig, ResilientCaller
 from gateway.resilience.retry import RetryBudget
 from gateway.resilience.sync import BreakerSync
 from gateway.router.router import RoutingConfig, SemanticRouter, load_candidate, load_models
+from gateway.security import SecurityMiddleware
 from gateway.service import ChatService
 from gateway.telemetry.metrics import Metrics
 from gateway.telemetry.pricing import PriceBook
@@ -370,6 +371,7 @@ def create_app(
     app = FastAPI(title="LLM Gateway", version="0.5.0", lifespan=lifespan)
     # State is built eagerly (not in lifespan) so tests and embedded use work without a server.
     app.state.gateway = state
+    app.add_middleware(SecurityMiddleware, max_body_bytes=settings.max_request_bytes)
 
     @app.exception_handler(GatewayError)
     async def gateway_error_handler(request: Request, exc: GatewayError) -> JSONResponse:
