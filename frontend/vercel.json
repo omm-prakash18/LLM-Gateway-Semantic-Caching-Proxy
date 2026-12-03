@@ -43,23 +43,23 @@
   "rewrites": [
     {
       "source": "/v1/:path*",
-      "destination": "https://keeping-halifax-satellite-toolbox.trycloudflare.com/v1/:path*"
+      "destination": "https://scene-legends-scales-facing.trycloudflare.com/v1/:path*"
     },
     {
       "source": "/admin/:path*",
-      "destination": "https://keeping-halifax-satellite-toolbox.trycloudflare.com/admin/:path*"
+      "destination": "https://scene-legends-scales-facing.trycloudflare.com/admin/:path*"
     },
     {
       "source": "/oauth2/:path*",
-      "destination": "https://keeping-halifax-satellite-toolbox.trycloudflare.com/oauth2/:path*"
+      "destination": "https://scene-legends-scales-facing.trycloudflare.com/oauth2/:path*"
     },
     {
       "source": "/readyz",
-      "destination": "https://keeping-halifax-satellite-toolbox.trycloudflare.com/readyz"
+      "destination": "https://scene-legends-scales-facing.trycloudflare.com/readyz"
     },
     {
       "source": "/healthz",
-      "destination": "https://keeping-halifax-satellite-toolbox.trycloudflare.com/healthz"
+      "destination": "https://scene-legends-scales-facing.trycloudflare.com/healthz"
     }
   ]
 }
