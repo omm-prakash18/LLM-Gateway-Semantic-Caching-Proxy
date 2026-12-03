@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { NO_GATEWAY, chat, listModels, type ChatResult, type ModelInfo } from "../api";
 import { Chip, CopyButton, FormSection, Hint, cacheTone, fmtMs } from "../ui";
 import { devDefaults } from "../settings";
+import { keyProblem, maskKey } from "../keys";
 
 interface Run {
   id: number;
@@ -11,7 +12,9 @@ interface Run {
   pending: boolean;
   result?: ChatResult;
   error?: string;
+  keyUsed?: string; // masked, to show which key a rejected request carried
 }
+
 
 const PRESETS: { label: string; prompt: string }[] = [
   { label: "Simple question", prompt: "What is the capital of France?" },
@@ -44,7 +47,7 @@ export default function Playground({ apiKey, onApiKey, gatewayUp = true }: { api
   async function send(times = 1, text = prompt, useModel = model, skipCache = bypassCache) {
     for (let i = 0; i < times; i++) {
       const id = nextId.current++;
-      setRuns((rs) => [{ id, prompt: text, model: useModel, text: "", pending: true }, ...rs]);
+      setRuns((rs) => [{ id, prompt: text, model: useModel, text: "", pending: true, keyUsed: maskKey(apiKey) }, ...rs]);
       try {
         const result = await chat({
           apiKey,
@@ -91,6 +94,7 @@ export default function Playground({ apiKey, onApiKey, gatewayUp = true }: { api
           <small>{devDefaults
             ? "Dev keys: sk-gw-dev-demo (600/min), sk-gw-dev-batch, sk-gw-dev-loadtest"
             : "A gateway key from Tenants & keys. It stays in this browser."}</small>
+          {keyProblem(apiKey) && <small className="warn-text" role="alert">{keyProblem(apiKey)}</small>}
         </label>
         </FormSection>
 
@@ -225,21 +229,21 @@ export default function Playground({ apiKey, onApiKey, gatewayUp = true }: { api
           </ol>
         </div>
         {runs.map((run) => (
-          <RunCard key={run.id} run={run} />
+          <RunCard key={run.id} run={run} onApiKey={onApiKey} />
         ))}
       </section>
     </div>
   );
 }
 
-function RunCard({ run }: { run: Run }) {
+function RunCard({ run, onApiKey }: { run: Run; onApiKey: (k: string) => void }) {
   const m = run.result?.meta;
   const tier = m?.route?.match(/tier=(\w+)/)?.[1];
   const score = m?.route?.match(/score=([\d.]+)/)?.[1];
   const source = m?.route?.match(/src=(\w+)/)?.[1];
   const status = m?.status;
   return (
-    <RunBody run={run} m={m} tier={tier} score={score} source={source} status={status} />
+    <RunBody run={run} m={m} tier={tier} score={score} source={source} status={status} onApiKey={onApiKey} />
   );
 }
 
@@ -248,7 +252,12 @@ function summarize(run: Run, m: ChatResult["meta"] | undefined, tier?: string): 
   if (run.pending) return "Waiting for the gateway…";
   if (!m) return run.error ? "The request failed before the gateway answered." : "";
   if (m.status === 429) return "Rate limited: this key has used its requests or tokens for the minute.";
-  if (m.status === 401) return "The gateway rejected the API key.";
+  if (m.status === 401) {
+    return run.error?.startsWith("missing")
+      ? "No API key was sent. Add one in step 1."
+      : `The gateway doesn't recognize the API key ${run.keyUsed ?? ""}.`;
+  }
+  if (m.status === 403) return `The key ${run.keyUsed ?? ""} is valid, but its tenant is disabled.`;
   if (run.error === NO_GATEWAY) return NO_GATEWAY;
   if (m.status >= 400) return `The gateway answered ${m.status}${run.error ? `: ${run.error}` : "."}`;
   const took = m.overheadMs !== undefined ? ` The gateway added ${fmtMs(m.overheadMs)}.` : "";
@@ -267,8 +276,9 @@ function curlFor(run: Run): string {
   ].join("\n");
 }
 
-function RunBody({ run, m, tier, score, source, status }: {
+function RunBody({ run, m, tier, score, source, status, onApiKey }: {
   run: Run; m: ChatResult["meta"] | undefined; tier?: string; score?: string; source?: string; status?: number;
+  onApiKey: (k: string) => void;
 }) {
   return (
     <article className={`panel run ${run.error ? "has-error" : ""}`}>
@@ -286,6 +296,7 @@ function RunBody({ run, m, tier, score, source, status }: {
         {run.pending && <span className="caret" aria-hidden="true" />}
       </div>
       {run.error && <p className="error-text">{status ? `${status} · ` : ""}{run.error}</p>}
+      {(status === 401 || status === 403) && <KeyHelp status={status} onApiKey={onApiKey} />}
 
       {m && (
         <>
@@ -347,5 +358,34 @@ function RunBody({ run, m, tier, score, source, status }: {
         </>
       )}
     </article>
+  );
+}
+
+/** What to do about a rejected key, right where the error is shown. */
+function KeyHelp({ status, onApiKey }: { status: number; onApiKey: (k: string) => void }) {
+  if (status === 403) {
+    return (
+      <div className="key-help" role="note">
+        <p>Turn the tenant back on in <a href="#tenants">Tenants &amp; keys</a> (Enabled), or use a key of another tenant.</p>
+      </div>
+    );
+  }
+  return (
+    <div className="key-help" role="note">
+      <p>Common reasons:</p>
+      <ul>
+        <li>The key was copied from the keys table, which shows only its first characters.</li>
+        <li>The key was revoked, or belongs to a different gateway or database.</li>
+        <li>A typo, or the admin token pasted in place of an API key.</li>
+      </ul>
+      <div className="actions">
+        {devDefaults && (
+          <button type="button" className="primary" onClick={() => onApiKey("sk-gw-dev-demo")}>
+            Use the dev key (sk-gw-dev-demo)
+          </button>
+        )}
+        <a className="button-link" href="#tenants">Create a new key in Tenants &amp; keys</a>
+      </div>
+    </div>
   );
 }

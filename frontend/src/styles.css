@@ -634,3 +634,9 @@ button.small-btn { min-height: 30px; padding: 0 var(--s3); font-size: var(--fs-x
 }
 .offline-note b { color: var(--warn); }
 .offline-note code { font-family: var(--mono); font-size: 0.85em; }
+
+/* rejected-key help under a failed run */
+.key-help { border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; font-size: 0.86rem; }
+.key-help ul { margin: 0; padding-left: 1.1em; color: var(--muted); display: flex; flex-direction: column; gap: 2px; }
+.button-link { display: inline-flex; align-items: center; padding: 7px 14px; border: 1px solid var(--line); border-radius: 6px; text-decoration: none; font-weight: 500; }
+.button-link:hover { border-color: var(--accent); }
