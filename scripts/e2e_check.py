@@ -13,6 +13,7 @@ Run:  uv run python scripts/e2e_check.py
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import sys
@@ -23,7 +24,8 @@ import httpx
 import redis
 
 GW1, GW2, ADMIN = "http://127.0.0.1:8080", "http://127.0.0.1:8082", "http://127.0.0.1:8090"
-ADMIN_H = {"authorization": "Bearer dev-admin-token"}
+# The admin token comes from deploy/.env when set there (CP_ADMIN_TOKEN), else the dev default.
+ADMIN_H = {"authorization": f"Bearer {os.environ.get('CP_ADMIN_TOKEN', 'dev-admin-token')}"}
 results: list[tuple[str, bool, str]] = []
 # One persistent client per service: a fresh client per call costs ~300 ms on Windows (proxy and
 # certificate discovery), which would drown the latencies these checks measure.
@@ -83,8 +85,8 @@ def wait_key(base, key, status=200, timeout=3.0) -> float:
 
 def main() -> int:
     run = uuid.uuid4().hex[:6]
-    r_local = redis.Redis.from_url("redis://localhost:6379/0")  # Redis A: limits, pub/sub
-    r_cache = redis.Redis.from_url("redis://localhost:6380/0")  # Redis B: cache + vectors
+    r_local = redis.Redis.from_url("redis://127.0.0.1:6379/0")  # Redis A: limits, pub/sub
+    r_cache = redis.Redis.from_url("redis://127.0.0.1:6380/0")  # Redis B: cache + vectors
 
     # ------------------------------------------------------------------ A. gateway core
     print("\nA. Gateway core (Part 1)")
@@ -173,8 +175,10 @@ def main() -> int:
     r1, ms1 = chat(GW1, key, q)
     time.sleep(0.3)
     r2, ms2 = chat(GW1, key, q)
-    check("E", "repeat -> hit-exact", (r1.headers["x-gateway-cache"], r2.headers["x-gateway-cache"]) == ("miss", "hit-exact"),
-          f"miss {ms1:.0f} ms -> hit {ms2:.0f} ms, lookup {r2.headers.get('x-gateway-cache-lookup-ms')} ms")
+    # First request: any miss ("miss", or "miss:embed_timeout" when a cold embedding service is slow).
+    first, second = r1.headers["x-gateway-cache"], r2.headers["x-gateway-cache"]
+    check("E", "repeat -> hit-exact", first.startswith("miss") and second == "hit-exact",
+          f"{first} {ms1:.0f} ms -> {second} {ms2:.0f} ms, lookup {r2.headers.get('x-gateway-cache-lookup-ms')} ms")
     r3, _ = chat(GW2, key, q)
     check("E", "cache shared across pods (gw2 hits gw1's answer via Redis L2)", r3.headers["x-gateway-cache"] == "hit-exact")
     docs = int(r_cache.ft("idx:semcache").info()["num_docs"])

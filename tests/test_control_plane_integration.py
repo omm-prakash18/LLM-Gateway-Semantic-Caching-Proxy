@@ -24,8 +24,8 @@ from gateway.providers.registry import ProviderRegistry
 from gateway.telemetry.pricing import Price, PriceBook
 from workers.metering import MeteringWorker
 
-PG_ADMIN = os.getenv("PG_ADMIN_URL", "postgresql://gateway:gateway@localhost:5432/postgres")
-REDIS_URL = os.getenv("REDIS_STACK_URL", "redis://localhost:6379/0")
+PG_ADMIN = os.getenv("PG_ADMIN_URL", "postgresql://gateway:gateway@127.0.0.1:5432/postgres")
+REDIS_URL = os.getenv("REDIS_STACK_URL", "redis://127.0.0.1:6379/0")
 TOKEN = "test-admin-token"
 CHAT = "/v1/chat/completions"
 

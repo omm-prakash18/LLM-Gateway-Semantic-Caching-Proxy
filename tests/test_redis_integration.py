@@ -14,7 +14,7 @@ from redis.asyncio import Redis
 
 from gateway.cache.vector_store import RedisVectorStore
 
-URL = os.getenv("REDIS_STACK_URL", "redis://localhost:6379/0")
+URL = os.getenv("REDIS_STACK_URL", "redis://127.0.0.1:6379/0")
 
 
 @pytest.fixture
