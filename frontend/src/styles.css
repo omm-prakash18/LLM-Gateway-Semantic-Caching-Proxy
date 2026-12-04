@@ -601,6 +601,9 @@ button.small-btn { min-height: 30px; padding: 0 var(--s3); font-size: var(--fs-x
   .content { padding-top: var(--s5); }
 }
 @media (max-width: 640px) {
+  /* All three sections stay visible instead of scrolling sideways. */
+  .side-nav .side-link { flex: 1 1 0; min-width: 0; grid-template-columns: 1fr; align-content: center; }
+  .side-nav .side-num { display: none; }
   :root { --gutter: var(--s4); }
   .panel { padding: var(--s4); }
   .tour { grid-template-columns: 1fr; }
